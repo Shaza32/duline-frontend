@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-
+import '../../widgets/group_management_dialog.dart';
 import '../../state/auth_state.dart';
 import '../../state/task_state.dart';
 import '../../models/group_summary.dart';
@@ -150,6 +150,57 @@ class HomeScreen extends StatelessWidget {
                     Share.share(message);
                   },
                 ),
+
+                // Owner-only group management actions
+                if (group.role == 'OWNER') ...[
+                  const Divider(color: AppColors.border),
+
+                  ListTile(
+                    leading: const Icon(
+                      Icons.edit_outlined,
+                      color: AppColors.gold,
+                    ),
+                    title: Text(
+                      _tr(
+                        context,
+                        en: 'Edit group',
+                        de: 'Gruppe bearbeiten',
+                        ar: 'تعديل المجموعة',
+                      ),
+                      style: const TextStyle(color: AppColors.textPrimary),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+
+                      GroupManagementDialog.show(context, group);
+                    },
+                  ),
+
+                  ListTile(
+                    leading: const Icon(
+                      Icons.delete_outline,
+                      color: AppColors.error,
+                    ),
+                    title: Text(
+                      _tr(
+                        context,
+                        en: 'Delete group',
+                        de: 'Gruppe löschen',
+                        ar: 'حذف المجموعة',
+                      ),
+                      style: const TextStyle(color: AppColors.error),
+                    ),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+
+                      GroupManagementDialog.show(
+                        context,
+                        group,
+                        deleteMode: true,
+                      );
+                    },
+                  ),
+                ],
               ],
             ),
           ),

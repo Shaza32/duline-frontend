@@ -43,7 +43,8 @@ class TaskState extends ChangeNotifier {
   // ========= Helpers =========
   String displayName(String? userId) => userId ?? '-';
 
-  List<FamilyTask> get allTasks => tasksByGroup.values.expand((e) => e).toList();
+  List<FamilyTask> get allTasks =>
+      tasksByGroup.values.expand((e) => e).toList();
 
   List<FamilyTask> myTasks(String currentUserId, {bool hideCompleted = true}) {
     return allTasks.where((t) {
@@ -62,6 +63,18 @@ class TaskState extends ChangeNotifier {
     return null;
   }
 
+  // Remove cached tasks after successful group deletion.
+  void removeGroupTasks(int groupId) {
+    final removedTasks = tasksByGroup.remove(groupId);
+
+    if (removedTasks != null) {
+      final removedIds = removedTasks.map((task) => task.id).toSet();
+
+      tasks = tasks.where((task) => !removedIds.contains(task.id)).toList();
+    }
+
+    notifyListeners();
+  }
   // ========= API Calls =========
 
   Future<void> loadTasks(int groupId) async {
@@ -124,10 +137,10 @@ class TaskState extends ChangeNotifier {
   }
 
   Future<void> toggleTake(
-      int taskId, {
-        required int groupId,
-        required String currentUserId,
-      }) async {
+    int taskId, {
+    required int groupId,
+    required String currentUserId,
+  }) async {
     error = null;
     notifyListeners();
 
@@ -150,9 +163,9 @@ class TaskState extends ChangeNotifier {
 
   // ✅ جديد: ToggleTake من شاشة MyTasks (بدون groupId)
   Future<void> toggleTakeGlobal(
-      int taskId, {
-        required String currentUserId,
-      }) async {
+    int taskId, {
+    required String currentUserId,
+  }) async {
     final gid = groupIdForTask(taskId);
     if (gid == null) {
       error = 'Group not found for task $taskId';
@@ -165,10 +178,7 @@ class TaskState extends ChangeNotifier {
     await toggleTake(taskId, groupId: gid, currentUserId: currentUserId);
   }
 
-  Future<void> toggleDone(
-      int taskId, {
-        required int groupId,
-      }) async {
+  Future<void> toggleDone(int taskId, {required int groupId}) async {
     error = null;
     notifyListeners();
 
@@ -202,10 +212,7 @@ class TaskState extends ChangeNotifier {
     await toggleDone(taskId, groupId: gid);
   }
 
-  Future<void> deleteTask(
-      int taskId, {
-        required int groupId,
-      }) async {
+  Future<void> deleteTask(int taskId, {required int groupId}) async {
     error = null;
     notifyListeners();
 
