@@ -3,12 +3,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'home/home_screen.dart';
 
 import '../state/auth_state.dart';
 import '../services/api_client.dart';
 
 import 'tasks/my_tasks_screen.dart';
-import 'groups/group_list_screen.dart';
 import 'groups/group_tasks_screen.dart';
 import 'profile_screen.dart';
 
@@ -98,7 +98,10 @@ class _MainShellState extends State<MainShell> {
 
               try {
                 final api = ctx.read<ApiClient>();
-                final res = await api.post('/api/groups/join', body: {'code': code});
+                final res = await api.post(
+                  '/api/groups/join',
+                  body: {'code': code},
+                );
                 if (res.statusCode != 200 && res.statusCode != 201) {
                   throw Exception('${res.statusCode} ${res.body}');
                 }
@@ -173,7 +176,10 @@ class _MainShellState extends State<MainShell> {
 
             return AlertDialog(
               backgroundColor: _darkBg,
-              title: Text(s.addGroupTitle, style: const TextStyle(color: Colors.white)),
+              title: Text(
+                s.addGroupTitle,
+                style: const TextStyle(color: Colors.white),
+              ),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -186,9 +192,14 @@ class _MainShellState extends State<MainShell> {
                         decoration: BoxDecoration(
                           color: Colors.red.withOpacity(0.12),
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.red.withOpacity(0.25)),
+                          border: Border.all(
+                            color: Colors.red.withOpacity(0.25),
+                          ),
                         ),
-                        child: Text(err!, style: const TextStyle(color: Colors.redAccent)),
+                        child: Text(
+                          err!,
+                          style: const TextStyle(color: Colors.redAccent),
+                        ),
                       ),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -215,19 +226,26 @@ class _MainShellState extends State<MainShell> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _brandGold,
                           foregroundColor: _darkBg,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                           elevation: 0,
                         ),
                         child: loading
                             ? const SizedBox(
-                          height: 18,
-                          width: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                                height: 18,
+                                width: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
                             : Text(
-                          s.joinBtn,
-                          style: const TextStyle(letterSpacing: 1.2, fontWeight: FontWeight.w700),
-                        ),
+                                s.joinBtn,
+                                style: const TextStyle(
+                                  letterSpacing: 1.2,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                       ),
                     ),
                     const SizedBox(height: 14),
@@ -258,19 +276,26 @@ class _MainShellState extends State<MainShell> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _brandGold,
                           foregroundColor: _darkBg,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                           elevation: 0,
                         ),
                         child: loading
                             ? const SizedBox(
-                          height: 18,
-                          width: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                                height: 18,
+                                width: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
                             : Text(
-                          s.createBtn,
-                          style: const TextStyle(letterSpacing: 1.2, fontWeight: FontWeight.w700),
-                        ),
+                                s.createBtn,
+                                style: const TextStyle(
+                                  letterSpacing: 1.2,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                       ),
                     ),
                   ],
@@ -279,7 +304,10 @@ class _MainShellState extends State<MainShell> {
               actions: [
                 TextButton(
                   onPressed: loading ? null : () => Navigator.pop(ctx),
-                  child: Text(s.closeBtn, style: TextStyle(color: Colors.white.withOpacity(0.75))),
+                  child: Text(
+                    s.closeBtn,
+                    style: TextStyle(color: Colors.white.withOpacity(0.75)),
+                  ),
                 ),
               ],
             );
@@ -295,11 +323,14 @@ class _MainShellState extends State<MainShell> {
     final s = context.strings;
 
     final groupsPage = (_selectedGroupId == null)
-        ? GroupListScreen(onOpenGroup: openGroup)
+        ? HomeScreen(
+            onOpenGroup: openGroup,
+            onAddGroup: () => _openJoinCreateDialog(context),
+          )
         : GroupTasksScreen(
-      groupId: _selectedGroupId!,
-      groupName: _selectedGroupName,
-    );
+            groupId: _selectedGroupId!,
+            groupName: _selectedGroupName,
+          );
 
     final pages = <Widget>[
       groupsPage,
@@ -315,7 +346,9 @@ class _MainShellState extends State<MainShell> {
     ImageProvider? avatarProvider;
     if (avatarUrl != null && avatarUrl.isNotEmpty) {
       avatarProvider = NetworkImage(avatarUrl);
-    } else if (localPath != null && localPath.isNotEmpty && File(localPath).existsSync()) {
+    } else if (localPath != null &&
+        localPath.isNotEmpty &&
+        File(localPath).existsSync()) {
       avatarProvider = FileImage(File(localPath));
     }
 
@@ -336,56 +369,57 @@ class _MainShellState extends State<MainShell> {
         appBar: (_index == 2)
             ? null
             : AppBar(
-          leading: showBack
-              ? IconButton(
-            icon: const Icon(Icons.arrow_back, color: _brandGold),
-            onPressed: closeGroup,
-          )
-              : null,
-          title: Text(
-            _title(context),
-            style: const TextStyle(color: _brandGold, letterSpacing: 1.2),
-          ),
-          actions: [
-            IconButton(
-              onPressed: () => setState(() => _index = 2),
-              icon: CircleAvatar(
-                radius: 16,
-                backgroundColor: Colors.white.withOpacity(0.08),
-                backgroundImage: avatarProvider,
-                child: avatarProvider == null
-                    ? Text(
-                  (auth.name?.isNotEmpty ?? false)
-                      ? auth.name!.trim().characters.first.toUpperCase()
-                      : s.unknownUserInitial,
-                  style: const TextStyle(
-                    color: _brandGold,
-                    fontWeight: FontWeight.w700,
-                  ),
-                )
+                leading: showBack
+                    ? IconButton(
+                        icon: const Icon(Icons.arrow_back, color: _brandGold),
+                        onPressed: closeGroup,
+                      )
                     : null,
+                title: Text(
+                  _title(context),
+                  style: const TextStyle(color: _brandGold, letterSpacing: 1.2),
+                ),
+                actions: [
+                  IconButton(
+                    onPressed: () => setState(() => _index = 2),
+                    icon: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: Colors.white.withOpacity(0.08),
+                      backgroundImage: avatarProvider,
+                      child: avatarProvider == null
+                          ? Text(
+                              (auth.name?.isNotEmpty ?? false)
+                                  ? auth.name!
+                                        .trim()
+                                        .characters
+                                        .first
+                                        .toUpperCase()
+                                  : s.unknownUserInitial,
+                              style: const TextStyle(
+                                color: _brandGold,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
               ),
-            ),
-            const SizedBox(width: 8),
-          ],
-        ),
 
         body: SafeArea(
           child: Material(
             color: _darkBg,
-            child: IndexedStack(
-              index: _index,
-              children: pages,
-            ),
+            child: IndexedStack(index: _index, children: pages),
           ),
         ),
         floatingActionButton: (_index == 0 && _selectedGroupId == null)
             ? FloatingActionButton(
-          backgroundColor: _brandGold,
-          foregroundColor: _darkBg,
-          onPressed: () => _openJoinCreateDialog(context),
-          child: const Icon(Icons.add),
-        )
+                backgroundColor: _brandGold,
+                foregroundColor: _darkBg,
+                onPressed: () => _openJoinCreateDialog(context),
+                child: const Icon(Icons.add),
+              )
             : null,
         bottomNavigationBar: NavigationBarTheme(
           data: NavigationBarThemeData(
