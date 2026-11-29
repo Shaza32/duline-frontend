@@ -1,21 +1,19 @@
 // lib/services/auth_api.dart
 import 'dart:convert';
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/group_summary.dart';
 
 import 'config.dart'; // ✅ هون apiBaseUrl
 
-
 class AuthResult {
   final int userId;
   final String email;
   final String name;
-
   final String accessToken;
   final String refreshToken;
-
   final List<GroupSummary> groups;
+  final String? avatarUrl;
 
   AuthResult({
     required this.userId,
@@ -24,10 +22,12 @@ class AuthResult {
     required this.accessToken,
     required this.refreshToken,
     required this.groups,
+    this.avatarUrl,
   });
 
   factory AuthResult.fromJson(Map<String, dynamic> json) {
     final groupsJson = (json['groups'] as List?) ?? [];
+
     return AuthResult(
       userId: (json['id'] as num).toInt(),
       email: (json['email'] ?? '') as String,
@@ -37,6 +37,7 @@ class AuthResult {
       groups: groupsJson
           .map((g) => GroupSummary.fromJson(g as Map<String, dynamic>))
           .toList(),
+      avatarUrl: json['avatarUrl'] as String?,
     );
   }
 }
@@ -78,7 +79,6 @@ class AuthApi {
     throw Exception(_extractMsg(res.body));
   }
 
-
   static Future<AuthResult> login({
     required String email,
     required String password,
@@ -110,7 +110,7 @@ class AuthApi {
       body: jsonEncode({'refreshToken': refreshToken}),
     );
 
-debugPrint('REFRESH status=${res.statusCode}');
+    debugPrint('REFRESH status=${res.statusCode}');
 
     if (res.statusCode != 200) {
       throw Exception('Refresh failed: ${res.statusCode}');
@@ -154,7 +154,10 @@ debugPrint('REFRESH status=${res.statusCode}');
     return (data['resetSessionToken'] ?? '') as String;
   }
 
-  static Future<void> resetPassword(String resetSessionToken, String newPassword) async {
+  static Future<void> resetPassword(
+    String resetSessionToken,
+    String newPassword,
+  ) async {
     final res = await http.post(
       Uri.parse('$apiBaseUrl/api/auth/reset-password'),
       headers: {'Content-Type': 'application/json'},
@@ -168,6 +171,4 @@ debugPrint('REFRESH status=${res.statusCode}');
       throw Exception('Reset failed');
     }
   }
- 
-
 }

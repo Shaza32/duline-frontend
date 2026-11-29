@@ -17,12 +17,8 @@ class AuthState extends ChangeNotifier {
   // ========= Groups =========
   List<GroupSummary> groups = [];
 
-  // ========= Profile image (local path) =========
-  // (اختياري: إذا بدك تعرضي الصورة فوراً بعد اختيارها قبل ما يخلص الرفع)
+  // ========= Profile image =========
   String? profileImagePath;
-
-  // ========= Avatar from backend (URL or relative path) =========
-  // هذا هو اللي رح نعتمد عليه للعرض النهائي بعد الرفع
   String? avatarUrl;
 
   // ========= SharedPreferences keys =========
@@ -32,21 +28,50 @@ class AuthState extends ChangeNotifier {
   static const _kAccessToken = 'accessToken';
   static const _kRefreshToken = 'refreshToken';
   static const _kProfileImagePath = 'profileImagePath';
-
-  // ✅ groups
   static const _kGroupsJson = 'groupsJson';
-
-  // ✅ avatarUrl
   static const _kAvatarUrl = 'avatarUrl';
 
-  // ❗ مفاتيح قديمة (Family) — نخليها بس للمسح والتنظيف
+  // ========= Legacy keys =========
   static const _kFamilyId = 'familyId';
   static const _kFamilyName = 'familyName';
   static const _kFamilyCode = 'familyCode';
 
-  bool get isLoggedIn => accessToken != null && refreshToken != null;
+  bool get isLoggedIn =>
+      accessToken != null &&
+      refreshToken != null &&
+      accessToken!.isNotEmpty &&
+      refreshToken!.isNotEmpty;
+
+  // ========= Helpers =========
+
+  String? _normalizeAvatarUrl(String? value) {
+    final normalized = value?.trim();
+
+    if (normalized == null || normalized.isEmpty) {
+      return null;
+    }
+
+    return normalized;
+  }
+
+  Future<void> _removeLegacyKeys(SharedPreferences prefs) async {
+    await prefs.remove(_kFamilyId);
+    await prefs.remove(_kFamilyName);
+    await prefs.remove(_kFamilyCode);
+  }
+
+  String _encodeGroups(List<GroupSummary> items) {
+    return jsonEncode(
+      items
+          .map(
+            (g) => {'id': g.id, 'name': g.name, 'code': g.code, 'role': g.role},
+          )
+          .toList(),
+    );
+  }
 
   // ========= Boot / Auto login =========
+
   Future<void> autoLogin() async {
     final prefs = await SharedPreferences.getInstance();
 
@@ -57,16 +82,24 @@ class AuthState extends ChangeNotifier {
     accessToken = prefs.getString(_kAccessToken);
     refreshToken = prefs.getString(_kRefreshToken);
 
-    profileImagePath = prefs.getString(_kProfileImagePath);
+    if (!isLoggedIn || userId == null || userId!.isEmpty) {
+      await clear();
+      return;
+    }
 
-    // ✅ اقرأ avatarUrl
-    avatarUrl = prefs.getString(_kAvatarUrl);
+    // Remove legacy local image paths to prevent
+    // displaying another user's cached image.
+    profileImagePath = null;
+    await prefs.remove(_kProfileImagePath);
 
-    // ✅ اقرأ groups
+    avatarUrl = _normalizeAvatarUrl(prefs.getString(_kAvatarUrl));
+
     final groupsStr = prefs.getString(_kGroupsJson);
+
     if (groupsStr != null && groupsStr.isNotEmpty) {
       try {
         final list = jsonDecode(groupsStr) as List<dynamic>;
+
         groups = list
             .map((e) => GroupSummary.fromJson(e as Map<String, dynamic>))
             .toList();
@@ -77,55 +110,93 @@ class AuthState extends ChangeNotifier {
       groups = [];
     }
 
-    // تنظيف بيانات قديمة من النسخة السابقة (Family)
-    await prefs.remove(_kFamilyId);
-    await prefs.remove(_kFamilyName);
-    await prefs.remove(_kFamilyCode);
+    await _removeLegacyKeys(prefs);
 
     notifyListeners();
   }
 
   // ========= Name =========
+
   Future<void> setName(String newName) async {
     name = newName;
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kName, newName);
+
     notifyListeners();
   }
 
-  // ✅ Alias للـ UI اللي كتبتيه
   Future<void> setNameLocal(String newName) => setName(newName);
 
-  // ========= AvatarUrl (from backend) =========
+  // ========= Avatar URL =========
+
   Future<void> setAvatarUrl(String newUrl) async {
-    avatarUrl = newUrl;
+    final normalized = _normalizeAvatarUrl(newUrl);
+
+    avatarUrl = normalized;
+    profileImagePath = null;
+
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kAvatarUrl, newUrl);
+
+    if (normalized != null) {
+      await prefs.setString(_kAvatarUrl, normalized);
+    } else {
+      await prefs.remove(_kAvatarUrl);
+    }
+
+    await prefs.remove(_kProfileImagePath);
+
     notifyListeners();
   }
 
-  // ========= Profile Image (local path) =========
-  Future<void> loadProfileImage() async {
+  Future<void> clearAvatarUrl() async {
+    avatarUrl = null;
+    profileImagePath = null;
+
     final prefs = await SharedPreferences.getInstance();
-    profileImagePath = prefs.getString(_kProfileImagePath);
+
+    await prefs.remove(_kAvatarUrl);
+    await prefs.remove(_kProfileImagePath);
+
+    notifyListeners();
+  }
+
+  // ========= Temporary local profile image =========
+
+  Future<void> loadProfileImage() async {
+    // Local images are temporary and must not
+    // be restored from a previous session.
+    final prefs = await SharedPreferences.getInstance();
+
+    await prefs.remove(_kProfileImagePath);
+
+    if (!isLoggedIn) {
+      profileImagePath = null;
+    }
+
     notifyListeners();
   }
 
   Future<void> setProfileImage(String path) async {
+    if (!isLoggedIn) return;
+
+    // Keep the local preview in memory only.
     profileImagePath = path;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kProfileImagePath, path);
+
     notifyListeners();
   }
 
   Future<void> clearProfileImage() async {
     profileImagePath = null;
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kProfileImagePath);
+
     notifyListeners();
   }
 
-  // ========= Auth =========
+  // ========= Authentication =========
+
   Future<void> setUser({
     required String id,
     required String email,
@@ -133,7 +204,7 @@ class AuthState extends ChangeNotifier {
     required String accessToken,
     required String refreshToken,
     required List<GroupSummary> groups,
-    String? avatarUrl, // ✅ جديد (إذا الباك اند رجعه)
+    String? avatarUrl,
   }) async {
     userId = id;
     this.email = email;
@@ -142,97 +213,96 @@ class AuthState extends ChangeNotifier {
     this.refreshToken = refreshToken;
     this.groups = groups;
 
-    // ✅ خزني avatarUrl لو موجود
-    this.avatarUrl = avatarUrl;
+    // Never reuse a local image from another session.
+    profileImagePath = null;
+
+    // The backend is the source of truth.
+    final normalizedAvatar = _normalizeAvatarUrl(avatarUrl);
+    this.avatarUrl = normalizedAvatar;
 
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setString(_kUserId, id);
     await prefs.setString(_kEmail, email);
     await prefs.setString(_kName, name);
     await prefs.setString(_kAccessToken, accessToken);
     await prefs.setString(_kRefreshToken, refreshToken);
 
-    // ✅ خزّن groups
-    final groupsJson = jsonEncode(groups
-        .map((g) => {
-      'id': g.id,
-      'name': g.name,
-      'code': g.code,
-      'role': g.role,
-    })
-        .toList());
-    await prefs.setString(_kGroupsJson, groupsJson);
+    await prefs.setString(_kGroupsJson, _encodeGroups(groups));
 
-    // ✅ خزّن avatarUrl أو امسحه
-    if (avatarUrl != null && avatarUrl.isNotEmpty) {
-      await prefs.setString(_kAvatarUrl, avatarUrl);
+    await prefs.remove(_kProfileImagePath);
+
+    if (normalizedAvatar != null) {
+      await prefs.setString(_kAvatarUrl, normalizedAvatar);
     } else {
       await prefs.remove(_kAvatarUrl);
     }
 
-    // تنظيف family keys لو كانوا موجودين
-    await prefs.remove(_kFamilyId);
-    await prefs.remove(_kFamilyName);
-    await prefs.remove(_kFamilyCode);
+    await _removeLegacyKeys(prefs);
 
     notifyListeners();
   }
+
+  // ========= Access token =========
 
   Future<void> setAccessToken(String newAccessToken) async {
     accessToken = newAccessToken;
+
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.setString(_kAccessToken, newAccessToken);
+
     notifyListeners();
   }
+
+  // ========= Groups =========
 
   Future<void> setGroupsFromJson(String body) async {
     final decoded = jsonDecode(body) as List<dynamic>;
+
     final newGroups = decoded
         .map((e) => GroupSummary.fromJson(e as Map<String, dynamic>))
         .toList();
+
     await setGroups(newGroups);
   }
 
-  // ✅ إذا رجعلك AuthResponse جديد (login/register) وبدك تحدثي groups لحالها
   Future<void> setGroups(List<GroupSummary> newGroups) async {
     groups = newGroups;
+
     final prefs = await SharedPreferences.getInstance();
-    final groupsJson = jsonEncode(newGroups
-        .map((g) => {
-      'id': g.id,
-      'name': g.name,
-      'code': g.code,
-      'role': g.role,
-    })
-        .toList());
-    await prefs.setString(_kGroupsJson, groupsJson);
+
+    await prefs.setString(_kGroupsJson, _encodeGroups(newGroups));
+
     notifyListeners();
   }
 
+  // ========= Logout =========
+
   Future<void> logout({bool clearAvatar = false}) async {
+    // Keep the parameter for compatibility with
+    // existing callers. Local avatar data is always
+    // cleared when the user logs out.
     await clear();
-    if (clearAvatar) {
-      await clearProfileImage(); // local path
-      await clearAvatarUrl();    // ✅ new
-    }
   }
-  Future<void> clearAvatarUrl() async {
-    avatarUrl = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_kAvatarUrl);
-    notifyListeners();
-  }
+
+  // ========= Clear session =========
 
   Future<void> clear() async {
     userId = null;
     email = null;
     name = null;
+
     accessToken = null;
     refreshToken = null;
+
     groups = [];
+
     avatarUrl = null;
+    profileImagePath = null;
 
     final prefs = await SharedPreferences.getInstance();
+
     await prefs.remove(_kUserId);
     await prefs.remove(_kEmail);
     await prefs.remove(_kName);
@@ -240,11 +310,9 @@ class AuthState extends ChangeNotifier {
     await prefs.remove(_kRefreshToken);
     await prefs.remove(_kGroupsJson);
     await prefs.remove(_kAvatarUrl);
+    await prefs.remove(_kProfileImagePath);
 
-    // تنظيف family keys لو كانوا موجودين
-    await prefs.remove(_kFamilyId);
-    await prefs.remove(_kFamilyName);
-    await prefs.remove(_kFamilyCode);
+    await _removeLegacyKeys(prefs);
 
     notifyListeners();
   }

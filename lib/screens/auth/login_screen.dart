@@ -66,15 +66,14 @@ class _LoginScreenState extends State<LoginScreen> {
         accessToken: result.accessToken,
         refreshToken: result.refreshToken,
         groups: result.groups,
+        avatarUrl: result.avatarUrl,
       );
 
       if (!mounted) return;
 
       Navigator.pushReplacement(
         context,
-        MaterialPageRoute(
-          builder: (_) => const MainShell(),
-        ),
+        MaterialPageRoute(builder: (_) => const MainShell()),
       );
     } catch (_) {
       if (!mounted) return;
@@ -103,15 +102,10 @@ class _LoginScreenState extends State<LoginScreen> {
         child: SafeArea(
           child: Center(
             child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 28,
-                vertical: 24,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
 
               child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: 420,
-                ),
+                constraints: const BoxConstraints(maxWidth: 420),
 
                 child: Form(
                   key: _formKey,
@@ -119,7 +113,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-
                       // LOGO
 
                       Image.asset(
@@ -160,48 +153,33 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 36),
 
                       // ERROR MESSAGE
-
                       if (_error != null)
                         Container(
                           width: double.infinity,
-                          margin: const EdgeInsets.only(
-                            bottom: 20,
-                          ),
+                          margin: const EdgeInsets.only(bottom: 20),
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
-                            color: AppColors.error.withValues(
-                              alpha: 0.10,
-                            ),
-                            borderRadius:
-                            BorderRadius.circular(12),
+                            color: AppColors.error.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(12),
                             border: Border.all(
-                              color: AppColors.error.withValues(
-                                alpha: 0.35,
-                              ),
+                              color: AppColors.error.withValues(alpha: 0.35),
                             ),
                           ),
                           child: Text(
                             _error!,
-                            style: const TextStyle(
-                              color: AppColors.error,
-                            ),
+                            style: const TextStyle(color: AppColors.error),
                           ),
                         ),
 
                       // EMAIL
-
                       _label(s.emailAddressLabel),
 
                       _input(
                         controller: _emailCtrl,
                         icon: Icons.mail_outline,
-                        keyboardType:
-                        TextInputType.emailAddress,
-                        autofillHints: const [
-                          AutofillHints.email,
-                        ],
-                        validator: (v) =>
-                        (v != null && v.contains('@'))
+                        keyboardType: TextInputType.emailAddress,
+                        autofillHints: const [AutofillHints.email],
+                        validator: (v) => (v != null && v.contains('@'))
                             ? null
                             : s.emailInvalid,
                       ),
@@ -209,7 +187,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 22),
 
                       // PASSWORD
-
                       _label(s.passwordLabel),
 
                       _input(
@@ -217,16 +194,13 @@ class _LoginScreenState extends State<LoginScreen> {
                         icon: Icons.lock_outline,
                         obscure: !_showPassword,
                         showToggle: true,
-                        autofillHints: const [
-                          AutofillHints.password,
-                        ],
+                        autofillHints: const [AutofillHints.password],
                         onToggle: () {
                           setState(() {
                             _showPassword = !_showPassword;
                           });
                         },
-                        validator: (v) =>
-                        (v != null && v.isNotEmpty)
+                        validator: (v) => (v != null && v.isNotEmpty)
                             ? null
                             : s.requiredField,
                       ),
@@ -234,17 +208,14 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 8),
 
                       // FORGOT PASSWORD
-
                       Align(
-                        alignment:
-                        AlignmentDirectional.centerEnd,
+                        alignment: AlignmentDirectional.centerEnd,
                         child: TextButton(
                           onPressed: () {
                             Navigator.push(
                               context,
                               MaterialPageRoute(
-                                builder: (_) =>
-                                const ForgotPasswordScreen(),
+                                builder: (_) => const ForgotPasswordScreen(),
                               ),
                             );
                           },
@@ -261,7 +232,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 22),
 
                       // GOLD LOGIN BUTTON
-
                       GoldButton(
                         text: s.signInBtn,
                         onPressed: _submit,
@@ -271,11 +241,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 32),
 
                       // REGISTER
-
                       Wrap(
                         alignment: WrapAlignment.center,
-                        crossAxisAlignment:
-                        WrapCrossAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         spacing: 6,
                         children: [
                           Text(
@@ -291,8 +259,7 @@ class _LoginScreenState extends State<LoginScreen> {
                               Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                  builder: (_) =>
-                                  const RegisterScreen(),
+                                  builder: (_) => const RegisterScreen(),
                                 ),
                               );
                             },
@@ -310,7 +277,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 40),
 
                       // COMPANY
-
                       const Text(
                         'by HASKI',
                         style: TextStyle(
@@ -369,10 +335,7 @@ class _LoginScreenState extends State<LoginScreen> {
       autofillHints: autofillHints,
       cursorColor: AppColors.gold,
 
-      style: const TextStyle(
-        color: AppColors.textPrimary,
-        fontSize: 15,
-      ),
+      style: const TextStyle(color: AppColors.textPrimary, fontSize: 15),
 
       decoration: InputDecoration(
         filled: true,
@@ -383,60 +346,44 @@ class _LoginScreenState extends State<LoginScreen> {
           vertical: 19,
         ),
 
-        prefixIcon: Icon(
-          icon,
-          color: AppColors.gold,
-          size: 21,
-        ),
+        prefixIcon: Icon(icon, color: AppColors.gold, size: 21),
 
         suffixIcon: showToggle
             ? IconButton(
-          onPressed: onToggle,
-          icon: Icon(
-            obscure
-                ? Icons.visibility_off_outlined
-                : Icons.visibility_outlined,
-            color: AppColors.textSecondary,
-            size: 20,
-          ),
-        )
+                onPressed: onToggle,
+                icon: Icon(
+                  obscure
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                  color: AppColors.textSecondary,
+                  size: 20,
+                ),
+              )
             : null,
 
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(
-            color: AppColors.border,
-          ),
+          borderSide: const BorderSide(color: AppColors.border),
         ),
 
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(
-            color: AppColors.border,
-          ),
+          borderSide: const BorderSide(color: AppColors.border),
         ),
 
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(
-            color: AppColors.gold,
-            width: 1.4,
-          ),
+          borderSide: const BorderSide(color: AppColors.gold, width: 1.4),
         ),
 
         errorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(
-            color: AppColors.error,
-          ),
+          borderSide: const BorderSide(color: AppColors.error),
         ),
 
         focusedErrorBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: const BorderSide(
-            color: AppColors.error,
-            width: 1.4,
-          ),
+          borderSide: const BorderSide(color: AppColors.error, width: 1.4),
         ),
       ),
     );
