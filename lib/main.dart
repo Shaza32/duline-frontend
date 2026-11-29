@@ -18,27 +18,45 @@ import 'state/task_state.dart';
 import 'state/global_state.dart';
 
 import 'services/api_client.dart';
+import 'services/firebase_auth_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  // Initialize Firebase.
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
+  // Initialize application authentication state.
   final auth = AuthState();
+
+  // Reuse a single API client.
+  final apiClient = ApiClient(auth: auth);
+
+  // Initialize Firebase authentication service.
+  final firebaseAuthService = FirebaseAuthService(api: apiClient);
+
+  // Synchronize backend logout with Firebase logout.
+  auth.configureFirebaseSignOut(firebaseAuthService.signOut);
+
+  // Restore the backend session after Firebase cleanup.
   await auth.autoLogin();
 
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider.value(value: auth),
+        ChangeNotifierProvider<AuthState>.value(value: auth),
 
         ChangeNotifierProvider(create: (_) => GlobalState()),
 
-        // Reuse one API client throughout the application.
+        // Provide the shared API client.
         Provider<ApiClient>(
-          create: (context) => ApiClient(auth: context.read<AuthState>()),
-          dispose: (_, apiClient) => apiClient.dispose(),
+          create: (_) => apiClient,
+          dispose: (_, client) => client.dispose(),
+          lazy: false,
         ),
+
+        // Provide the shared Firebase authentication service.
+        Provider<FirebaseAuthService>.value(value: firebaseAuthService),
 
         ChangeNotifierProxyProvider<ApiClient, TaskState>(
           create: (context) => TaskState(apiClient: context.read<ApiClient>()),

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import '../services/api_client.dart';
+import '../services/firebase_auth_service.dart';
 import '../state/auth_state.dart';
 import '../localization/strings_ext.dart';
 import '../theme/app_colors.dart';
@@ -21,6 +22,8 @@ class PersonalInfoScreen extends StatefulWidget {
 }
 
 class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
+  late final int _screenGeneration;
+
   final _nameCtrl = TextEditingController();
   final _oldPassCtrl = TextEditingController();
   final _newPassCtrl = TextEditingController();
@@ -52,6 +55,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   @override
   void initState() {
     super.initState();
+    _screenGeneration = context.read<AuthState>().sessionGeneration;
     _nameCtrl.text = context.read<AuthState>().name ?? '';
   }
 
@@ -91,7 +95,8 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
 
   // Save the profile name.
   Future<void> _saveName() async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
 
     final s = context.stringsRead;
     final auth = context.read<AuthState>();
@@ -121,13 +126,17 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         throw Exception('HTTP ${res.statusCode}');
       }
 
-      if (auth.userId != uid) return;
+      if (!mounted ||
+          !auth.isCurrentSession(_screenGeneration) ||
+          auth.userId != uid)
+        return;
 
-      auth.setNameLocal(name);
+      await auth.setNameLocal(name);
+      if (!mounted || !auth.isCurrentSession(_screenGeneration)) return;
 
       _toast(s.nameUpdated);
     } catch (_) {
-      if (mounted) {
+      if (mounted && auth.isCurrentSession(_screenGeneration)) {
         _toast(_operationError(), isError: true);
       }
     } finally {
@@ -139,9 +148,11 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
 
   // Change the password after confirmation.
   Future<void> _changePassword() async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
 
     final s = context.stringsRead;
+    final auth = context.read<AuthState>();
     final api = context.read<ApiClient>();
 
     final oldPassword = _oldPassCtrl.text;
@@ -186,7 +197,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         throw Exception('HTTP ${res.statusCode}');
       }
 
-      if (!mounted) return;
+      if (!mounted || !auth.isCurrentSession(_screenGeneration)) return;
 
       _oldPassCtrl.clear();
       _newPassCtrl.clear();
@@ -200,7 +211,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
 
       _toast(s.passwordChanged);
     } catch (_) {
-      if (mounted) {
+      if (mounted && auth.isCurrentSession(_screenGeneration)) {
         _toast(
           _tr(
             'Password update failed. Check your current password.',
@@ -221,6 +232,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   Future<String> _uploadToFirebaseStorage({
     required String userId,
     required File file,
+    required bool Function() sameSession,
   }) async {
     final ext = p.extension(file.path).toLowerCase();
 
@@ -236,6 +248,7 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         .child(userId)
         .child('avatar$safeExt');
 
+    if (!sameSession()) throw StateError('Authentication session changed');
     await ref.putFile(
       file,
       SettableMetadata(
@@ -244,13 +257,16 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       ),
     );
 
+    if (!sameSession()) throw StateError('Authentication session changed');
     return ref.getDownloadURL();
   }
 
   Future<void> _showPhotoOptions() async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
     final auth = context.read<AuthState>();
     final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
     final hasPhoto = _avatarProvider(auth) != null;
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -324,7 +340,12 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         ),
       ),
     );
-    if (!mounted || auth.userId != uid || action == null) return;
+    if (!mounted ||
+        auth.userId != uid ||
+        auth.refreshToken != refreshToken ||
+        !auth.isCurrentSession(_screenGeneration) ||
+        action == null)
+      return;
     if (action == 'remove') {
       await _confirmRemovePhoto();
     } else {
@@ -366,11 +387,18 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   }
 
   Future<void> _pickAndUploadPhoto(ImageSource source) async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
     final s = context.stringsRead;
     final auth = context.read<AuthState>();
     final api = context.read<ApiClient>();
+    final firebaseAuth = context.read<FirebaseAuthService>();
     final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    bool sameSession() =>
+        auth.isCurrentSession(_screenGeneration) &&
+        auth.userId == uid &&
+        auth.refreshToken == refreshToken;
     if (uid == null || uid.isEmpty) {
       _toast(s.sessionExpiredPleaseRelogin, isError: true);
       return;
@@ -383,12 +411,15 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         maxWidth: 1024,
         maxHeight: 1024,
       );
-      if (picked == null || !mounted || auth.userId != uid) return;
+      if (picked == null || !mounted || !sameSession()) return;
+      await firebaseAuth.ensureAuthenticated();
+      if (!mounted || !sameSession()) return;
       final url = await _uploadToFirebaseStorage(
         userId: uid,
         file: File(picked.path),
+        sameSession: sameSession,
       );
-      if (auth.userId != uid) return;
+      if (!sameSession()) return;
       final uri = Uri.parse(url);
       final displayUrl = uri
           .replace(
@@ -403,21 +434,30 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         body: {'avatarUrl': displayUrl},
       );
       if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
-      if (auth.userId != uid) return;
+      if (!sameSession()) return;
       await auth.setAvatarUrl(displayUrl);
+      if (!mounted || !sameSession()) return;
       _toast(s.photoUpdated);
     } catch (_) {
-      if (mounted) _toast(_operationError(), isError: true);
+      if (mounted && auth.isCurrentSession(_screenGeneration))
+        _toast(_operationError(), isError: true);
     } finally {
       if (mounted) setState(() => _uploadingPhoto = false);
     }
   }
 
   Future<void> _confirmRemovePhoto() async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
     final auth = context.read<AuthState>();
     final api = context.read<ApiClient>();
+    final firebaseAuth = context.read<FirebaseAuthService>();
     final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    bool sameSession() =>
+        auth.isCurrentSession(_screenGeneration) &&
+        auth.userId == uid &&
+        auth.refreshToken == refreshToken;
     if (uid == null || uid.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -453,15 +493,18 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         ],
       ),
     );
-    if (!mounted || confirmed != true || auth.userId != uid || _busy) return;
+    if (!mounted || confirmed != true || !sameSession() || _busy) return;
     setState(() => _uploadingPhoto = true);
     try {
+      await firebaseAuth.ensureAuthenticated();
+      if (!mounted || !sameSession()) return;
       final res = await api.put('/api/auth/me', body: {'avatarUrl': ''});
       if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
-      if (auth.userId != uid) return;
+      if (!sameSession()) return;
       await auth.clearAvatarUrl();
-      final cleaned = await _deleteAvatarFromStorage(uid);
-      if (!mounted || auth.userId != uid) return;
+      if (!sameSession()) return;
+      final cleaned = await _deleteAvatarFromStorage(uid, sameSession);
+      if (!mounted || !sameSession()) return;
       _toast(
         cleaned
             ? _tr('Photo removed.', 'Foto entfernt.', 'تم حذف الصورة.')
@@ -473,16 +516,21 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         isError: !cleaned,
       );
     } catch (_) {
-      if (mounted) _toast(_operationError(), isError: true);
+      if (mounted && auth.isCurrentSession(_screenGeneration))
+        _toast(_operationError(), isError: true);
     } finally {
       if (mounted) setState(() => _uploadingPhoto = false);
     }
   }
 
   // Best-effort cleanup of existing avatar files.
-  Future<bool> _deleteAvatarFromStorage(String userId) async {
+  Future<bool> _deleteAvatarFromStorage(
+    String userId,
+    bool Function() sameSession,
+  ) async {
     var success = true;
     for (final name in ['avatar.jpg', 'avatar.png']) {
+      if (!sameSession()) return false;
       try {
         await FirebaseStorage.instance
             .ref()
@@ -500,9 +548,13 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
   }
 
   Future<void> _confirmDeleteAccount() async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
 
     final s = context.stringsRead;
+    final auth = context.read<AuthState>();
+    final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -542,18 +594,29 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       ),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true ||
+        !mounted ||
+        !auth.isCurrentSession(_screenGeneration) ||
+        auth.userId != uid ||
+        auth.refreshToken != refreshToken)
+      return;
 
     await _deleteAccount();
   }
 
   Future<void> _deleteAccount() async {
-    if (_busy) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
 
     final s = context.stringsRead;
     final auth = context.read<AuthState>();
     final api = context.read<ApiClient>();
     final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    bool sameSession() =>
+        auth.isCurrentSession(_screenGeneration) &&
+        auth.userId == uid &&
+        auth.refreshToken == refreshToken;
 
     if (uid == null || uid.isEmpty) {
       _toast(s.sessionExpiredPleaseRelogin, isError: true);
@@ -563,26 +626,28 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     setState(() => _deletingAccount = true);
 
     try {
-      // Delete the backend account before avatar cleanup.
+      // Account deletion and Firebase cleanup must be handled by the backend.
       final res = await api.delete('/api/auth/me');
 
       if (res.statusCode != 200 && res.statusCode != 204) {
         throw Exception('HTTP ${res.statusCode}');
       }
 
-      await _deleteAvatarFromStorage(uid);
-
-      if (auth.userId != uid) return;
+      if (!sameSession()) return;
 
       await auth.logout(clearAvatar: true);
 
-      if (!mounted) return;
+      if (!mounted ||
+          auth.isLoggedIn ||
+          auth.sessionGeneration != _screenGeneration + 1)
+        return;
 
       _toast(s.accountDeleted);
 
       Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
     } catch (_) {
-      _toast(s.errorDeletingAccount, isError: true);
+      if (mounted && sameSession())
+        _toast(s.errorDeletingAccount, isError: true);
     } finally {
       if (mounted) {
         setState(() => _deletingAccount = false);

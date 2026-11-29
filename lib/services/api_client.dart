@@ -15,7 +15,7 @@ class ApiClient {
   static const _timeout = Duration(seconds: 30);
 
   Future<bool>? _refreshFuture;
-  String? _refreshSession;
+  int? _refreshSession;
 
   ApiClient({required this.auth, http.Client? client})
     : _client = client ?? http.Client(),
@@ -107,8 +107,10 @@ class ApiClient {
 
   // ========= Session protection =========
 
-  bool _isSameSession(String? userId, String? refreshToken) {
-    return auth.userId == userId && auth.refreshToken == refreshToken;
+  bool _isSameSession(String? userId, String? refreshToken, int generation) {
+    return auth.sessionGeneration == generation &&
+        auth.userId == userId &&
+        auth.refreshToken == refreshToken;
   }
 
   // ========= Multipart upload =========
@@ -138,10 +140,11 @@ class ApiClient {
     final userId = auth.userId;
     final refreshToken = auth.refreshToken;
     final originalAccessToken = auth.accessToken;
+    final generation = auth.sessionGeneration;
 
     final response = await request().timeout(_timeout);
 
-    if (!_isSameSession(userId, refreshToken)) {
+    if (!_isSameSession(userId, refreshToken, generation)) {
       throw StateError('Authentication session changed');
     }
 
@@ -153,33 +156,32 @@ class ApiClient {
       return response;
     }
 
-    // Another request may have already refreshed the token.
     if (auth.accessToken != originalAccessToken && _accessToken() != null) {
-      return _retry(request, userId, refreshToken);
+      return _retry(request, userId, refreshToken, generation);
     }
 
-    final refreshed = await _refreshOnce(userId, refreshToken);
+    final refreshed = await _refreshOnce(userId, refreshToken, generation);
 
-    if (!refreshed || !_isSameSession(userId, refreshToken)) {
+    if (!refreshed || !_isSameSession(userId, refreshToken, generation)) {
       return response;
     }
 
-    // Retry only once to avoid an infinite loop.
-    return _retry(request, userId, refreshToken);
+    return _retry(request, userId, refreshToken, generation);
   }
 
   Future<http.Response> _retry(
     Future<http.Response> Function() request,
     String userId,
     String refreshToken,
+    int generation,
   ) async {
-    if (!_isSameSession(userId, refreshToken)) {
+    if (!_isSameSession(userId, refreshToken, generation)) {
       throw StateError('Authentication session changed');
     }
 
     final response = await request().timeout(_timeout);
 
-    if (!_isSameSession(userId, refreshToken)) {
+    if (!_isSameSession(userId, refreshToken, generation)) {
       throw StateError('Authentication session changed');
     }
 
@@ -188,17 +190,25 @@ class ApiClient {
 
   // ========= Single-flight token refresh =========
 
-  Future<bool> _refreshOnce(String userId, String refreshToken) async {
+  Future<bool> _refreshOnce(
+    String userId,
+    String refreshToken,
+    int generation,
+  ) async {
+    if (!_isSameSession(userId, refreshToken, generation)) {
+      return false;
+    }
+
     final existing = _refreshFuture;
 
-    if (existing != null && _refreshSession == refreshToken) {
+    if (existing != null && _refreshSession == generation) {
       return existing;
     }
 
-    final future = _performRefresh(userId, refreshToken);
+    final future = _performRefresh(userId, refreshToken, generation);
 
     _refreshFuture = future;
-    _refreshSession = refreshToken;
+    _refreshSession = generation;
 
     try {
       return await future;
@@ -212,29 +222,32 @@ class ApiClient {
 
   // ========= Refresh implementation =========
 
-  Future<bool> _performRefresh(String userId, String refreshToken) async {
+  Future<bool> _performRefresh(
+    String userId,
+    String refreshToken,
+    int generation,
+  ) async {
     try {
       final newAccessToken = await AuthApi.refresh(
         refreshToken: refreshToken,
         client: _client,
       );
 
-      if (!_isSameSession(userId, refreshToken)) {
+      if (!_isSameSession(userId, refreshToken, generation)) {
         return false;
       }
 
       await auth.setAccessToken(newAccessToken);
 
-      return _isSameSession(userId, refreshToken);
+      return _isSameSession(userId, refreshToken, generation);
     } on AuthRefreshException catch (error) {
-      // Logout only when authentication is rejected.
-      if (error.isUnauthorized && _isSameSession(userId, refreshToken)) {
+      if (error.isUnauthorized &&
+          _isSameSession(userId, refreshToken, generation)) {
         await auth.logout();
       }
 
       return false;
     } catch (_) {
-      // Preserve the session during temporary failures.
       return false;
     }
   }

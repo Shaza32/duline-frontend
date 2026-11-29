@@ -38,6 +38,7 @@ class GroupManagementDialog extends StatefulWidget {
 
 class _GroupManagementDialogState extends State<GroupManagementDialog> {
   late final TextEditingController _controller;
+  late final int _dialogGeneration;
 
   bool _loading = false;
   String? _error;
@@ -56,6 +57,7 @@ class _GroupManagementDialogState extends State<GroupManagementDialog> {
   @override
   void initState() {
     super.initState();
+    _dialogGeneration = context.read<AuthState>().sessionGeneration;
     _controller = TextEditingController(text: widget.group.name);
   }
 
@@ -76,7 +78,8 @@ class _GroupManagementDialogState extends State<GroupManagementDialog> {
     final groupId = widget.group.id;
     final name = _controller.text.trim();
 
-    if (userId == null ||
+    if (!auth.isCurrentSession(_dialogGeneration) ||
+        userId == null ||
         !auth.groups.any((g) => g.id == groupId && g.role == 'OWNER')) {
       setState(() {
         _error = _tr(
@@ -112,7 +115,10 @@ class _GroupManagementDialogState extends State<GroupManagementDialog> {
           throw Exception('HTTP ${response.statusCode}');
         }
 
-        if (auth.userId != userId) return;
+        if (!mounted ||
+            !auth.isCurrentSession(_dialogGeneration) ||
+            auth.userId != userId)
+          return;
 
         tasks.removeGroupTasks(groupId);
 
@@ -129,7 +135,10 @@ class _GroupManagementDialogState extends State<GroupManagementDialog> {
           throw Exception('HTTP ${response.statusCode}');
         }
 
-        if (auth.userId != userId) return;
+        if (!mounted ||
+            !auth.isCurrentSession(_dialogGeneration) ||
+            auth.userId != userId)
+          return;
 
         final updatedGroup = GroupSummary.fromJson(
           jsonDecode(response.body) as Map<String, dynamic>,
@@ -140,7 +149,7 @@ class _GroupManagementDialogState extends State<GroupManagementDialog> {
         );
       }
 
-      if (!mounted) return;
+      if (!mounted || !auth.isCurrentSession(_dialogGeneration)) return;
 
       final message = widget.deleteMode
           ? _tr('Group deleted', 'Gruppe gelöscht', 'تم حذف المجموعة')
@@ -158,7 +167,7 @@ class _GroupManagementDialogState extends State<GroupManagementDialog> {
         ),
       );
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || !auth.isCurrentSession(_dialogGeneration)) return;
 
       setState(() {
         _error = _tr(

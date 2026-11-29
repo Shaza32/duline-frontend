@@ -4,11 +4,7 @@ import '../state/auth_state.dart';
 import '../state/task_state.dart'; // مهم: state فيه strings
 
 class AppNavbar extends StatelessWidget implements PreferredSizeWidget {
-  const AppNavbar({
-    super.key,
-    required this.title,
-    this.showBack = true,
-  });
+  const AppNavbar({super.key, required this.title, this.showBack = true});
 
   final String title;
   final bool showBack;
@@ -20,15 +16,16 @@ class AppNavbar extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthState>();
     final t = context.watch<TaskState>().strings; // ✅ الترجمات
+    final generationAtBuild = auth.sessionGeneration;
     final canPop = Navigator.of(context).canPop();
 
     return AppBar(
       elevation: 0.5,
       leading: (showBack && canPop)
           ? IconButton(
-        icon: const Icon(Icons.arrow_back),
-        onPressed: () => Navigator.of(context).pop(),
-      )
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => Navigator.of(context).pop(),
+            )
           : null,
 
       title: Text(
@@ -42,10 +39,15 @@ class AppNavbar extends StatelessWidget implements PreferredSizeWidget {
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          onSelected: (value) {
+          onSelected: (value) async {
+            if (!auth.isCurrentSession(generationAtBuild)) return;
             switch (value) {
               case 'home':
-                Navigator.pushNamedAndRemoveUntil(context, '/home', (r) => false);
+                Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  '/home',
+                  (r) => false,
+                );
                 break;
               case 'setup':
                 Navigator.pushNamed(context, '/setup');
@@ -54,8 +56,17 @@ class AppNavbar extends StatelessWidget implements PreferredSizeWidget {
                 Navigator.pushNamed(context, '/profile');
                 break;
               case 'logout':
-                auth.logout();
-                Navigator.pushNamedAndRemoveUntil(context, '/login', (r) => false);
+                final generation = auth.sessionGeneration;
+                await auth.logout();
+                if (!context.mounted ||
+                    auth.isLoggedIn ||
+                    auth.sessionGeneration != generation + 1)
+                  return;
+                Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  '/login',
+                  (r) => false,
+                );
                 break;
             }
           },
