@@ -1,149 +1,241 @@
 import 'dart:convert';
-import 'package:flutter/cupertino.dart';
+import 'dart:io';
+
 import 'package:http/http.dart' as http;
+
 import '../state/auth_state.dart';
 import 'auth_api.dart';
 import 'config.dart';
-import 'dart:io';
 
 class ApiClient {
   final AuthState auth;
+  final http.Client _client;
+  final bool _ownsClient;
 
-  ApiClient({required this.auth});
+  static const _timeout = Duration(seconds: 30);
 
-  Future<http.Response> get(String path) async {
-    debugPrint('GET  $path');
-    return _sendWithRefresh(() => http.get(
-      Uri.parse('$apiBaseUrl$path'),
-      headers: _headers(),
-    ));
+  Future<bool>? _refreshFuture;
+  String? _refreshSession;
+
+  ApiClient({required this.auth, http.Client? client})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null;
+
+  // ========= Resource lifecycle =========
+
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
   }
 
-  Future<http.Response> post(String path, {Object? body}) async {
-    debugPrint('POST $path');
-    return _sendWithRefresh(() => http.post(
-      Uri.parse('$apiBaseUrl$path'),
-      headers: _headers(),
-      body: body == null ? null : jsonEncode(body),
-    ));
+  // ========= HTTP Methods =========
+
+  Future<http.Response> get(String path) {
+    return _sendWithRefresh(
+      () => _client.get(Uri.parse('$apiBaseUrl$path'), headers: _headers()),
+    );
   }
 
-
-  Future<http.Response> patch(String path, {Object? body}) async {
-    return _sendWithRefresh(() => http.patch(
-      Uri.parse('$apiBaseUrl$path'),
-      headers: _headers(),
-      body: body == null ? null : jsonEncode(body),
-    ));
+  Future<http.Response> post(String path, {Object? body}) {
+    return _sendWithRefresh(
+      () => _client.post(
+        Uri.parse('$apiBaseUrl$path'),
+        headers: _headers(),
+        body: body == null ? null : jsonEncode(body),
+      ),
+    );
   }
 
-  Future<http.Response> delete(String path) async {
-    return _sendWithRefresh(() => http.delete(
-      Uri.parse('$apiBaseUrl$path'),
-      headers: _headers(),
-    ));
+  Future<http.Response> put(String path, {Map<String, dynamic>? body}) {
+    return _sendWithRefresh(
+      () => _client.put(
+        Uri.parse('$apiBaseUrl$path'),
+        headers: _headers(),
+        body: jsonEncode(body ?? {}),
+      ),
+    );
   }
 
-  Future<http.Response> put(String path, {Map<String, dynamic>? body}) async {
-    return _sendWithRefresh(() => http.put(
-      Uri.parse('$apiBaseUrl$path'),
-      headers: _headers(),
-      body: jsonEncode(body ?? {}),
-    ));
+  Future<http.Response> patch(String path, {Object? body}) {
+    return _sendWithRefresh(
+      () => _client.patch(
+        Uri.parse('$apiBaseUrl$path'),
+        headers: _headers(),
+        body: body == null ? null : jsonEncode(body),
+      ),
+    );
   }
 
+  Future<http.Response> delete(String path) {
+    return _sendWithRefresh(
+      () => _client.delete(Uri.parse('$apiBaseUrl$path'), headers: _headers()),
+    );
+  }
 
+  // ========= Authorization =========
 
+  String? _accessToken() {
+    var token = auth.accessToken?.trim();
 
-  Map<String, String> _headers() {
-    final h = <String, String>{
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
+    if (token == null || token.isEmpty) {
+      return null;
+    }
 
-    var token = auth.accessToken;
+    if (token.toLowerCase().startsWith('bearer ')) {
+      token = token.substring(7).trim();
+    }
+
+    return token.isEmpty ? null : token;
+  }
+
+  Map<String, String> _headers({bool multipart = false}) {
+    final headers = <String, String>{'Accept': 'application/json'};
+
+    if (!multipart) {
+      headers['Content-Type'] = 'application/json';
+    }
+
+    final token = _accessToken();
+
     if (token != null) {
-      token = token.trim();
-      if (token.toLowerCase().startsWith('bearer ')) {
-        token = token.substring(7).trim();
-      }
+      headers['Authorization'] = 'Bearer $token';
     }
 
-    debugPrint('ApiClient accessToken len = ${token?.length ?? 0}');
-    debugPrint('ApiClient refreshToken len = ${auth.refreshToken?.length ?? 0}');
-
-    if (token != null && token.isNotEmpty) {
-      h['Authorization'] = 'Bearer $token';
-    }
-    return h;
+    return headers;
   }
 
+  // ========= Session protection =========
 
-  Future<http.Response> uploadImage(String path, File file) async {
+  bool _isSameSession(String? userId, String? refreshToken) {
+    return auth.userId == userId && auth.refreshToken == refreshToken;
+  }
+
+  // ========= Multipart upload =========
+
+  Future<http.Response> uploadImage(String path, File file) {
     return _sendWithRefresh(() async {
-      final uri = Uri.parse('$apiBaseUrl$path');
+      final request = http.MultipartRequest(
+        'POST',
+        Uri.parse('$apiBaseUrl$path'),
+      );
 
-      final req = http.MultipartRequest('POST', uri);
+      request.headers.addAll(_headers(multipart: true));
 
-      // ✅ خذ التوكن الحالي كل مرة (مهم للـ retry بعد refresh)
-      var token = auth.accessToken;
-      if (token != null) {
-        token = token.trim();
-        if (token.toLowerCase().startsWith('bearer ')) {
-          token = token.substring(7).trim();
-        }
-        if (token.isNotEmpty) {
-          req.headers['Authorization'] = 'Bearer $token';
-        }
-      }
+      request.files.add(await http.MultipartFile.fromPath('file', file.path));
 
-      req.headers['Accept'] = 'application/json';
+      final streamed = await _client.send(request);
 
-      // ✅ مهم: حطّي contentType للملف (اختياري بس مفيد)
-      req.files.add(await http.MultipartFile.fromPath('file', file.path));
-
-      final streamed = await req.send();
       return http.Response.fromStream(streamed);
     });
   }
 
-  Future<http.Response> _sendWithRefresh(Future<http.Response> Function() request) async {
-    debugPrint('---- SENDING REQUEST ----');
-    // اطبعي الهيدر اللي رح يطلع من _headers()
-    final hh = _headers();
-    debugPrint('-------------------------');
+  // ========= Request and retry =========
 
-    final res = await request();
+  Future<http.Response> _sendWithRefresh(
+    Future<http.Response> Function() request,
+  ) async {
+    final userId = auth.userId;
+    final refreshToken = auth.refreshToken;
+    final originalAccessToken = auth.accessToken;
 
-    if (res.statusCode != 401) return res;
+    final response = await request().timeout(_timeout);
 
-    debugPrint('401 body: ${res.body}');
+    if (!_isSameSession(userId, refreshToken)) {
+      throw StateError('Authentication session changed');
+    }
 
-    final ok = await _tryRefresh();
-    if (!ok) return res;
+    if (response.statusCode != 401) {
+      return response;
+    }
 
-    debugPrint('After refresh -> trying again...');
-    final hh2 = _headers();
+    if (userId == null || refreshToken == null || refreshToken.isEmpty) {
+      return response;
+    }
 
-    final retry = await request();
-    debugPrint('Retry status: ${retry.statusCode}');
-    debugPrint('Retry body: ${retry.body}');
-    return retry;
+    // Another request may have already refreshed the token.
+    if (auth.accessToken != originalAccessToken && _accessToken() != null) {
+      return _retry(request, userId, refreshToken);
+    }
+
+    final refreshed = await _refreshOnce(userId, refreshToken);
+
+    if (!refreshed || !_isSameSession(userId, refreshToken)) {
+      return response;
+    }
+
+    // Retry only once to avoid an infinite loop.
+    return _retry(request, userId, refreshToken);
   }
 
+  Future<http.Response> _retry(
+    Future<http.Response> Function() request,
+    String userId,
+    String refreshToken,
+  ) async {
+    if (!_isSameSession(userId, refreshToken)) {
+      throw StateError('Authentication session changed');
+    }
 
-  Future<bool> _tryRefresh() async {
-    final rt = auth.refreshToken;
-    if (rt == null || rt.isEmpty) return false;
+    final response = await request().timeout(_timeout);
+
+    if (!_isSameSession(userId, refreshToken)) {
+      throw StateError('Authentication session changed');
+    }
+
+    return response;
+  }
+
+  // ========= Single-flight token refresh =========
+
+  Future<bool> _refreshOnce(String userId, String refreshToken) async {
+    final existing = _refreshFuture;
+
+    if (existing != null && _refreshSession == refreshToken) {
+      return existing;
+    }
+
+    final future = _performRefresh(userId, refreshToken);
+
+    _refreshFuture = future;
+    _refreshSession = refreshToken;
 
     try {
-      final newAccess = await AuthApi.refresh(refreshToken: rt); // ✅ استدعاء
-      await auth.setAccessToken(newAccess);                      // ✅ تحديث
-      return true;
-    } catch (_) {
-      await auth.logout(); // refresh فشل => logout
-      return false;
+      return await future;
+    } finally {
+      if (identical(_refreshFuture, future)) {
+        _refreshFuture = null;
+        _refreshSession = null;
+      }
     }
   }
 
+  // ========= Refresh implementation =========
+
+  Future<bool> _performRefresh(String userId, String refreshToken) async {
+    try {
+      final newAccessToken = await AuthApi.refresh(
+        refreshToken: refreshToken,
+        client: _client,
+      );
+
+      if (!_isSameSession(userId, refreshToken)) {
+        return false;
+      }
+
+      await auth.setAccessToken(newAccessToken);
+
+      return _isSameSession(userId, refreshToken);
+    } on AuthRefreshException catch (error) {
+      // Logout only when authentication is rejected.
+      if (error.isUnauthorized && _isSameSession(userId, refreshToken)) {
+        await auth.logout();
+      }
+
+      return false;
+    } catch (_) {
+      // Preserve the session during temporary failures.
+      return false;
+    }
+  }
 }

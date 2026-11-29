@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-import 'firebase_options.dart'; // ✅ إذا موجود عندك
+import 'firebase_options.dart';
 import 'localization/app_strings.dart';
 
 import 'screens/splash_screen.dart';
@@ -22,10 +22,7 @@ import 'services/api_client.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✅ الأفضل تمرير الخيارات (حسب مشروعك)
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
   final auth = AuthState();
   await auth.autoLogin();
@@ -35,11 +32,12 @@ Future<void> main() async {
       providers: [
         ChangeNotifierProvider.value(value: auth),
 
-        // ✅ اللغة لازم تكون GlobalState
         ChangeNotifierProvider(create: (_) => GlobalState()),
 
-        ProxyProvider<AuthState, ApiClient>(
-          update: (_, authState, __) => ApiClient(auth: authState),
+        // Reuse one API client throughout the application.
+        Provider<ApiClient>(
+          create: (context) => ApiClient(auth: context.read<AuthState>()),
+          dispose: (_, apiClient) => apiClient.dispose(),
         ),
 
         ChangeNotifierProxyProvider<ApiClient, TaskState>(
@@ -81,18 +79,13 @@ class FamilyApp extends StatelessWidget {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'DULINE',
-          theme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: Colors.teal,
-          ),
 
-          // ✅ اللغة
+          theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
+
           locale: locale,
-          supportedLocales: const [
-            Locale('en'),
-            Locale('de'),
-            Locale('ar'),
-          ],
+
+          supportedLocales: const [Locale('en'), Locale('de'), Locale('ar')],
+
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
@@ -100,6 +93,7 @@ class FamilyApp extends StatelessWidget {
           ],
 
           initialRoute: '/',
+
           routes: {
             '/': (_) => const SplashScreen(),
             '/login': (_) => const LoginScreen(),

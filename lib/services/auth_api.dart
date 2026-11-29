@@ -108,26 +108,30 @@ class AuthApi {
   }
 
   // ✅ نفس الاسم اللي ApiClient عم يناديه
-  static Future<String> refresh({required String refreshToken}) async {
+  static Future<String> refresh({
+    required String refreshToken,
+    http.Client? client,
+  }) async {
     final url = Uri.parse('$apiBaseUrl/api/auth/refresh');
 
-    final res = await http
-        .post(
-          url,
-          headers: {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: jsonEncode({'refreshToken': refreshToken}),
-        )
-        .timeout(const Duration(seconds: 30));
+    final headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+
+    final body = jsonEncode({'refreshToken': refreshToken});
+
+    final res =
+        await (client == null
+                ? http.post(url, headers: headers, body: body)
+                : client.post(url, headers: headers, body: body))
+            .timeout(const Duration(seconds: 30));
 
     if (res.statusCode != 200) {
       throw AuthRefreshException(res.statusCode);
     }
 
     final data = jsonDecode(res.body) as Map<String, dynamic>;
-
     final token = data['accessToken'];
 
     if (token is! String || token.trim().isEmpty) {
