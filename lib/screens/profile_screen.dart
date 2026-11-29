@@ -1,49 +1,49 @@
-// lib/screens/profile_screen.dart
 import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../state/global_state.dart';
-import 'personal_info_screen.dart';
 import '../state/auth_state.dart';
-import '../state/task_state.dart';
 import '../localization/app_strings.dart';
 import '../localization/strings_ext.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_gradients.dart';
+import 'personal_info_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
 
-  static const Color _brandGold = Color(0xFFD4AF37);
-  static const Color _darkBg = Color(0xFF2F2F2F);
-  static const Color _cardBg = Color(0xFF3A3A3A);
-
-  String _cacheBust(String url) {
-    final sep = url.contains('?') ? '&' : '?';
-    return '$url${sep}t=${DateTime.now().millisecondsSinceEpoch}';
+  String _tr(BuildContext context, String en, String de, String ar) {
+    switch (Localizations.localeOf(context).languageCode) {
+      case 'de':
+        return de;
+      case 'ar':
+        return ar;
+      default:
+        return en;
+    }
   }
 
-  ImageProvider? _buildAvatarProvider(AuthState auth) {
-    final avatarUrl = auth.avatarUrl;
-    final localPath = auth.profileImagePath;
+  ImageProvider? _avatarProvider(AuthState auth) {
+    final url = auth.avatarUrl;
+    final path = auth.profileImagePath;
 
-    if (avatarUrl != null && avatarUrl.isNotEmpty) {
-      // مهم مع Firebase: إذا بدنا نكسر الكاش، نضيف &t بدل ما نكسر ?token
-      return NetworkImage(_cacheBust(avatarUrl));
+    if (url != null && url.isNotEmpty) {
+      return NetworkImage(url);
     }
 
-    if (localPath != null &&
-        localPath.isNotEmpty &&
-        File(localPath).existsSync()) {
-      return FileImage(File(localPath));
+    if (path != null && path.isNotEmpty && File(path).existsSync()) {
+      return FileImage(File(path));
     }
 
     return null;
   }
 
-  String _initials(AuthState auth, dynamic s) {
-    return (auth.name?.trim().isNotEmpty ?? false)
-        ? auth.name!.trim().characters.first.toUpperCase()
-        : s.unknownUserInitial;
+  void _openPersonalInfo(BuildContext context) {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const PersonalInfoScreen()));
   }
 
   @override
@@ -52,181 +52,233 @@ class ProfileScreen extends StatelessWidget {
     final gs = context.watch<GlobalState>();
     final s = context.strings;
 
-    final initials = _initials(auth, s);
-    final avatarProvider = _buildAvatarProvider(auth);
+    final avatar = _avatarProvider(auth);
+
+    final initials = (auth.name?.trim().isNotEmpty ?? false)
+        ? auth.name!.trim().characters.first.toUpperCase()
+        : s.unknownUserInitial;
 
     return Scaffold(
-      backgroundColor: _darkBg,
-
-      // ✅ AppBar خاص في ProfileScreen: هيك بتضمني الصورة فوق يمين
+      backgroundColor: AppColors.background,
       appBar: AppBar(
-        backgroundColor: _darkBg,
+        backgroundColor: AppColors.background,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
         centerTitle: true,
         title: Text(
-          s.titleProfile, // لازم يكون موجود عندك بالترجمة
-          style: const TextStyle(color: _brandGold, letterSpacing: 1.2),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const PersonalInfoScreen()),
-                );
-              },
-              child: CircleAvatar(
-                radius: 16,
-                backgroundColor: Colors.white.withOpacity(0.08),
-                backgroundImage: avatarProvider,
-                child: avatarProvider == null
-                    ? Text(
-                  (auth.name?.trim().isNotEmpty ?? false)
-                      ? auth.name!.trim().characters.first.toUpperCase()
-                      : s.unknownUserInitial,
-                  style: const TextStyle(color: _brandGold, fontWeight: FontWeight.w700),
-                )
-                    : null,
-              ),
-            ),
+          s.titleProfile,
+          style: const TextStyle(
+            color: AppColors.gold,
+            fontWeight: FontWeight.w700,
           ),
-        ],
+        ),
       ),
-
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(18, 24, 18, 32),
           children: [
-            // ===== USER INFO =====
-            Container(
-              decoration: BoxDecoration(
-                color: _cardBg,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white.withOpacity(0.08)),
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const PersonalInfoScreen()),
-                  );
-                },
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 28,
-                        backgroundColor: Colors.white.withOpacity(0.06),
-                        backgroundImage: avatarProvider,
-                        child: avatarProvider == null
-                            ? Text(
-                          initials,
-                          style: const TextStyle(
-                            fontSize: 20,
-                            color: _brandGold,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        )
-                            : null,
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              auth.name ?? s.noName,
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.white,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              auth.email ?? s.noEmail,
-                              style: TextStyle(
-                                color: Colors.white.withOpacity(0.55),
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(Icons.chevron_right,
-                          color: Colors.white.withOpacity(0.6)),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 18),
-
-            // ===== SETTINGS TITLE =====
-            Text(
-              s.settingsTitle,
-              style: TextStyle(
-                color: Colors.white.withOpacity(0.6),
-                fontSize: 11,
-                letterSpacing: 1.5,
-              ),
-            ),
-            const SizedBox(height: 8),
-
-            // ===== SETTINGS CARD =====
-            Container(
-              decoration: BoxDecoration(
-                color: _cardBg,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white.withOpacity(0.08)),
-              ),
+            Center(
               child: Column(
                 children: [
-                  ListTile(
-                    leading: const Icon(Icons.language, color: _brandGold),
-                    title: Text(s.languageTitle,
-                        style: const TextStyle(color: Colors.white)),
-                    subtitle: Text(
-                      _langLabel(gs.currentLang, s),
-                      style: TextStyle(color: Colors.white.withOpacity(0.55)),
+                  GestureDetector(
+                    onTap: () => _openPersonalInfo(context),
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(3),
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            gradient: AppGradients.gold,
+                          ),
+                          child: CircleAvatar(
+                            radius: 49,
+                            backgroundColor: AppColors.card,
+                            backgroundImage: avatar,
+                            child: avatar == null
+                                ? Text(
+                                    initials,
+                                    style: const TextStyle(
+                                      color: AppColors.gold,
+                                      fontSize: 36,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  )
+                                : null,
+                          ),
+                        ),
+                        PositionedDirectional(
+                          end: 0,
+                          bottom: 0,
+                          child: Container(
+                            padding: const EdgeInsets.all(8),
+                            decoration: BoxDecoration(
+                              color: AppColors.gold,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: AppColors.background,
+                                width: 3,
+                              ),
+                            ),
+                            child: const Icon(
+                              Icons.edit_outlined,
+                              color: Colors.black,
+                              size: 17,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    trailing: Icon(Icons.chevron_right,
-                        color: Colors.white.withOpacity(0.6)),
-                    onTap: () => _showLanguageDialog(context),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    auth.name ?? s.noName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 25,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    auth.email ?? s.noEmail,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 13,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  OutlinedButton.icon(
+                    onPressed: () => _openPersonalInfo(context),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.gold,
+                      side: const BorderSide(color: AppColors.gold),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 12,
+                      ),
+                    ),
+                    icon: const Icon(Icons.edit_outlined, size: 17),
+                    label: Text(
+                      _tr(
+                        context,
+                        'Edit profile',
+                        'Profil bearbeiten',
+                        'تعديل الملف الشخصي',
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
 
-            const SizedBox(height: 22),
+            const SizedBox(height: 36),
 
-            // ===== LOGOUT =====
+            _sectionTitle(
+              _tr(
+                context,
+                'ACCOUNT SETTINGS',
+                'KONTOEINSTELLUNGEN',
+                'إعدادات الحساب',
+              ),
+            ),
+
+            const SizedBox(height: 10),
+
+            _settingsCard([
+              _settingsTile(
+                icon: Icons.person_outline,
+                title: s.personalInfoTitle,
+                subtitle: _tr(
+                  context,
+                  'Name, photo and password',
+                  'Name, Foto und Passwort',
+                  'الاسم والصورة وكلمة المرور',
+                ),
+                onTap: () => _openPersonalInfo(context),
+              ),
+              const Divider(
+                height: 1,
+                indent: 16,
+                endIndent: 16,
+                color: AppColors.border,
+              ),
+              _settingsTile(
+                icon: Icons.language,
+                title: s.languageTitle,
+                subtitle: _langLabel(gs.currentLang, s),
+                onTap: () => _showLanguageDialog(context),
+              ),
+            ]),
+
+            const SizedBox(height: 28),
+
+            _sectionTitle(_tr(context, 'SESSION', 'SITZUNG', 'جلسة الحساب')),
+
+            const SizedBox(height: 10),
+
             Container(
               decoration: BoxDecoration(
-                color: _cardBg,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.white.withOpacity(0.08)),
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: AppColors.error.withValues(alpha: 0.3),
+                ),
               ),
               child: ListTile(
-                leading: const Icon(Icons.logout, color: Colors.redAccent),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 5,
+                ),
+                leading: const Icon(Icons.logout, color: AppColors.error),
                 title: Text(
                   s.logout,
                   style: const TextStyle(
-                    color: Colors.redAccent,
+                    color: AppColors.error,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                onTap: () async {
-                  await auth.logout(clearAvatar: false);
-                  if (!context.mounted) return;
-                  Navigator.of(context)
-                      .pushNamedAndRemoveUntil('/login', (r) => false);
-                },
+                trailing: const Icon(
+                  Icons.chevron_right,
+                  color: AppColors.error,
+                ),
+                onTap: () => _confirmLogout(context),
+              ),
+            ),
+
+            const SizedBox(height: 42),
+
+            Center(
+              child: ShaderMask(
+                shaderCallback: (bounds) =>
+                    AppGradients.gold.createShader(bounds),
+                child: const Text(
+                  'D U L I N E',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 3,
+                  ),
+                ),
+              ),
+            ),
+
+            const SizedBox(height: 8),
+
+            Text(
+              _tr(
+                context,
+                'Together. Better organized.',
+                'Gemeinsam. Besser organisiert.',
+                'معاً، بتنظيم أفضل.',
+              ),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
               ),
             ),
           ],
@@ -235,61 +287,172 @@ class ProfileScreen extends StatelessWidget {
     );
   }
 
+  Widget _sectionTitle(String title) {
+    return Text(
+      title,
+      style: const TextStyle(
+        color: AppColors.lightGold,
+        fontSize: 12,
+        letterSpacing: 1.4,
+        fontWeight: FontWeight.w600,
+      ),
+    );
+  }
+
+  Widget _settingsCard(List<Widget> children) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: AppGradients.darkSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.gold.withValues(alpha: 0.2)),
+      ),
+      child: Column(children: children),
+    );
+  }
+
+  Widget _settingsTile({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      leading: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: AppColors.gold.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(icon, color: AppColors.gold),
+      ),
+      title: Text(
+        title,
+        style: const TextStyle(
+          color: AppColors.textPrimary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      subtitle: Text(
+        subtitle,
+        style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+      ),
+      trailing: const Icon(
+        Icons.chevron_right,
+        color: AppColors.gold,
+        size: 20,
+      ),
+      onTap: onTap,
+    );
+  }
+
+  Future<void> _confirmLogout(BuildContext context) async {
+    final auth = context.read<AuthState>();
+    final s = context.stringsRead;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(s.logout, style: const TextStyle(color: AppColors.gold)),
+        content: Text(
+          _tr(
+            context,
+            'Are you sure you want to log out?',
+            'Möchtest du dich wirklich abmelden?',
+            'هل تريد تسجيل الخروج؟',
+          ),
+          style: const TextStyle(color: AppColors.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              s.cancelBtn,
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              s.logout,
+              style: const TextStyle(color: AppColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !context.mounted) return;
+
+    await auth.logout(clearAvatar: false);
+
+    if (!context.mounted) return;
+
+    Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+  }
+
   void _showLanguageDialog(BuildContext context) {
     final gs = context.read<GlobalState>();
+    final s = context.stringsRead;
 
     showDialog(
       context: context,
-      builder: (ctx) {
-        final s = ctx.stringsRead;
-
-        return AlertDialog(
-          backgroundColor: _darkBg,
-          title: Text(s.chooseLanguageTitle,
-              style: const TextStyle(color: Colors.white)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _langTile(ctx, gs, AppLang.en, s.langEnglish),
-              _langTile(ctx, gs, AppLang.de, s.langGerman),
-              _langTile(ctx, gs, AppLang.ar, s.langArabic),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(
-                s.closeBtn,
-                style: TextStyle(color: Colors.white.withOpacity(0.7)),
-              ),
-            ),
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(
+          s.chooseLanguageTitle,
+          style: const TextStyle(color: AppColors.gold),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _languageTile(ctx, gs, AppLang.en, 'English'),
+            _languageTile(ctx, gs, AppLang.de, 'Deutsch'),
+            _languageTile(ctx, gs, AppLang.ar, 'العربية'),
           ],
-        );
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(
+              s.closeBtn,
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _languageTile(
+    BuildContext context,
+    GlobalState gs,
+    AppLang lang,
+    String label,
+  ) {
+    final selected = gs.currentLang == lang;
+
+    return ListTile(
+      leading: Icon(
+        selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+        color: selected ? AppColors.gold : AppColors.textSecondary,
+      ),
+      title: Text(
+        label,
+        style: TextStyle(
+          color: selected ? AppColors.gold : AppColors.textPrimary,
+        ),
+      ),
+      onTap: () {
+        gs.setLang(lang);
+        Navigator.pop(context);
       },
     );
   }
 
-  Widget _langTile(BuildContext ctx, GlobalState gs, AppLang lang, String label) {
-    return Theme(
-      data: Theme.of(ctx).copyWith(
-        unselectedWidgetColor: Colors.white.withOpacity(0.6),
-      ),
-      child: RadioListTile<AppLang>(
-        activeColor: _brandGold,
-        value: lang,
-        groupValue: gs.currentLang,
-        title: Text(label, style: const TextStyle(color: Colors.white)),
-        onChanged: (v) {
-          if (v == null) return;
-          gs.setLang(v);
-          Navigator.pop(ctx);
-        },
-      ),
-    );
-  }
-
-
-  String _langLabel(AppLang lang, dynamic s) {
+  String _langLabel(AppLang lang, AppStrings s) {
     switch (lang) {
       case AppLang.de:
         return s.langGerman;

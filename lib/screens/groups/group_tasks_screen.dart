@@ -1,483 +1,579 @@
-// lib/screens/groups/group_tasks_screen.dart
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/family_task.dart';
 import '../../state/auth_state.dart';
 import '../../state/task_state.dart';
 import '../../localization/strings_ext.dart';
+import '../../theme/app_colors.dart';
+import '../../theme/app_gradients.dart';
+import '../../widgets/gold_button.dart';
+import '../../widgets/task_creation_dialog.dart';
 
 class GroupTasksScreen extends StatefulWidget {
   final int groupId;
   final String? groupName;
 
-  const GroupTasksScreen({
-    super.key,
-    required this.groupId,
-    this.groupName,
-  });
+  const GroupTasksScreen({super.key, required this.groupId, this.groupName});
 
   @override
   State<GroupTasksScreen> createState() => _GroupTasksScreenState();
 }
 
 class _GroupTasksScreenState extends State<GroupTasksScreen> {
-  final taskCtrl = TextEditingController();
-  DateTime? _selectedDueAt;
-
-  static const Color _brandGold = Color(0xFFD4AF37);
-  static const Color _darkBg = Color(0xFF2F2F2F);
-  static const Color _fieldBg = Color(0xFF3A3A3A);
+  String _tr(String en, String de, String ar) {
+    switch (Localizations.localeOf(context).languageCode) {
+      case 'de':
+        return de;
+      case 'ar':
+        return ar;
+      default:
+        return en;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    Future.microtask(() async {
-      if (!mounted) return;
-      await context.read<TaskState>().loadTasks(widget.groupId);
+
+    Future.microtask(() {
+      if (mounted) _refresh();
     });
   }
 
   @override
-  void dispose() {
-    taskCtrl.dispose();
-    super.dispose();
+  void didUpdateWidget(covariant GroupTasksScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.groupId != widget.groupId) {
+      Future.microtask(() {
+        if (mounted) _refresh();
+      });
+    }
   }
 
-  Future<void> _pickDueAt(BuildContext context) async {
-    final now = DateTime.now();
-
-    final date = await showDatePicker(
-      context: context,
-      initialDate: _selectedDueAt ?? now,
-      firstDate: now,
-      lastDate: now.add(const Duration(days: 365)),
-      builder: (context, child) {
-        return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.dark(
-              primary: _brandGold,
-              surface: _darkBg,
-              onSurface: Colors.white,
-            ), dialogTheme: DialogThemeData(backgroundColor: _darkBg),
-          ),
-          child: child!,
-        );
-      },
-    );
-    if (date == null || !mounted) return;
-
-    final time = await showTimePicker(
-      context: context,
-      initialTime: _selectedDueAt != null
-          ? TimeOfDay.fromDateTime(_selectedDueAt!)
-          : TimeOfDay.fromDateTime(now.add(const Duration(hours: 1))),
-      builder: (context, child) {
-        return Theme(
-          data: Theme.of(context).copyWith(
-            colorScheme: const ColorScheme.dark(
-              primary: _brandGold,
-              surface: _darkBg,
-              onSurface: Colors.white,
-            ), dialogTheme: DialogThemeData(backgroundColor: _darkBg),
-          ),
-          child: child!,
-        );
-      },
-    );
-    if (time == null || !mounted) return;
-
-    final combined = DateTime(
-      date.year,
-      date.month,
-      date.day,
-      time.hour,
-      time.minute,
-    );
-
-    setState(() => _selectedDueAt = combined);
+  Future<void> _refresh() async {
+    await context.read<TaskState>().loadTasks(widget.groupId);
   }
 
+  String _formatDate(DateTime date) {
+    final localizations = MaterialLocalizations.of(context);
+
+    final day = localizations.formatCompactDate(date);
+
+    final time = localizations.formatTimeOfDay(
+      TimeOfDay.fromDateTime(date),
+      alwaysUse24HourFormat: true,
+    );
+
+    return '$day · $time';
+  }
+
+  List<FamilyTask> _sortedTasks(List<FamilyTask> source) {
+    final result = List<FamilyTask>.of(source);
+
+    result.sort((a, b) {
+      // Completed tasks are displayed last.
+      if (a.completed != b.completed) {
+        return a.completed ? 1 : -1;
+      }
+
+      final aDue = a.dueDate;
+      final bDue = b.dueDate;
+
+      if (aDue == null && bDue == null) {
+        return b.createdAt.compareTo(a.createdAt);
+      }
+
+      if (aDue == null) return 1;
+      if (bDue == null) return -1;
+
+      return aDue.compareTo(bDue);
+    });
+
+    return result;
+  }
+
+  Future<void> _runAction(Future<void> Function() action) async {
+    final state = context.read<TaskState>();
+
+    if (state.loadingTasks) return;
+
+    try {
+      await action();
+
+      if (state.error != null) {
+        throw Exception(state.error);
+      }
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _tr(
+              'Operation failed. Please refresh.',
+              'Vorgang fehlgeschlagen. Bitte aktualisieren.',
+              'تعذرت العملية. يرجى تحديث القائمة.',
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmDelete(FamilyTask task) async {
+    final state = context.read<TaskState>();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(
+          _tr('Delete task?', 'Aufgabe löschen?', 'حذف المهمة؟'),
+          style: const TextStyle(color: AppColors.error),
+        ),
+        content: Text(
+          task.title,
+          style: const TextStyle(color: AppColors.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(
+              _tr('Cancel', 'Abbrechen', 'إلغاء'),
+              style: const TextStyle(color: AppColors.textSecondary),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(
+              _tr('Delete', 'Löschen', 'حذف'),
+              style: const TextStyle(color: AppColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    await _runAction(
+      () => state.deleteTask(int.parse(task.id), groupId: widget.groupId),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthState>();
-    final tasksState = context.watch<TaskState>();
+    final state = context.watch<TaskState>();
     final s = context.strings;
 
-    final groupTitle = widget.groupName ?? s.groupDefaultTitle;
+    if (auth.userId == null) {
+      return Center(child: Text(s.pleaseLoginAgain));
+    }
 
-    return Scaffold(
-      backgroundColor: _darkBg,
-      body: SafeArea(
-        child: auth.userId == null
-            ? Center(
-          child: Text(
-            s.pleaseLoginAgain,
-            style: TextStyle(color: Colors.white.withOpacity(0.7)),
-          ),
-        )
-            : CustomScrollView(
-          slivers: [
-            // Header
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        groupTitle,
-                        style: const TextStyle(
-                          color: _brandGold,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 1.2,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        auth.name ?? auth.email ?? auth.userId!,
-                        style: TextStyle(
-                          color: Colors.white.withOpacity(0.6),
-                          fontSize: 12,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
+    final hasData = state.tasksByGroup.containsKey(widget.groupId);
+
+    final tasks = _sortedTasks(
+      state.tasksByGroup[widget.groupId] ?? <FamilyTask>[],
+    );
+
+    final completed = tasks.where((task) => task.completed).length;
+
+    final pending = tasks.length - completed;
+
+    final progress = tasks.isEmpty ? 0.0 : completed / tasks.length;
+
+    return Container(
+      color: AppColors.background,
+      child: RefreshIndicator(
+        color: AppColors.gold,
+        backgroundColor: AppColors.card,
+        onRefresh: _refresh,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 28),
+          children: [
+            if (hasData)
+              _progressCard(
+                total: tasks.length,
+                completed: completed,
+                pending: pending,
+                progress: progress,
               ),
+
+            const SizedBox(height: 20),
+
+            GoldButton(
+              text: _tr(
+                'Add new task',
+                'Neue Aufgabe hinzufügen',
+                'إضافة مهمة جديدة',
+              ),
+              icon: Icons.add,
+              onPressed: state.loadingTasks
+                  ? null
+                  : () => TaskCreationDialog.show(context, widget.groupId),
             ),
 
-            // Add task bar
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: taskCtrl,
-                        style: const TextStyle(color: Colors.white),
-                        decoration: InputDecoration(
-                          hintText: s.newTaskPlaceholder,
-                          hintStyle: TextStyle(
-                            color: Colors.white.withOpacity(0.35),
-                          ),
-                          prefixIcon: const Icon(
-                            Icons.edit_outlined,
-                            color: _brandGold,
-                            size: 18,
-                          ),
-                          filled: true,
-                          fillColor: _fieldBg,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
+            const SizedBox(height: 26),
 
-                    _squareIconButton(
-                      icon: Icons.calendar_today_outlined,
-                      onTap: () => _pickDueAt(context),
-                    ),
-                    const SizedBox(width: 10),
-
-                    _goldButton(
-                      text: s.addBtn,
-                      onPressed: () async {
-                        final title = taskCtrl.text.trim();
-                        if (title.isEmpty) return;
-
-                        await tasksState.addTask(
-                          groupId: widget.groupId,
-                          title: title,
-                          dueDate: _selectedDueAt,
-                        );
-
-                        if (!mounted) return;
-
-                        if (tasksState.error != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              backgroundColor: _fieldBg,
-                              behavior: SnackBarBehavior.floating,
-                              content: Text(
-                                '${s.errorPrefix}: ${tasksState.error}',
-                                style: const TextStyle(color: Colors.white),
-                              ),
-                            ),
-                          );
-                          return;
-                        }
-
-                        taskCtrl.clear();
-                        setState(() => _selectedDueAt = null);
-                        await tasksState.loadTasks(widget.groupId);
-                      },
-                    ),
-                  ],
-                ),
-              ),
-            ),
-
-            if (_selectedDueAt != null)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      '${s.duePrefix}: ${_selectedDueAt!.toString().substring(0, 10)}',
-                      style: TextStyle(
-                        color: Colors.white.withOpacity(0.55),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-            const SliverToBoxAdapter(child: SizedBox(height: 10)),
-
-            if (tasksState.loadingTasks)
-              const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: CircularProgressIndicator(color: _brandGold),
-                ),
-              )
-            else if (tasksState.tasks.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
+            Row(
+              children: [
+                Expanded(
                   child: Text(
-                    // ✅ مترجم
-                    // لازم يكون موجود عندك بالـ strings
-                    // إذا اسم المفتاح عندك مختلف قوليلي بغيره فوراً
-                    // ignore: unnecessary_string_interpolations
-                    '',
-                    style: const TextStyle(color: Colors.white54),
+                    _tr('Group tasks', 'Gruppenaufgaben', 'مهام المجموعة'),
+                    style: const TextStyle(
+                      color: AppColors.lightGold,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              )
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate(
-                        (context, index) {
-                      final task = tasksState.tasks[index];
 
-                      final now = DateTime.now();
-                      final due = task.dueDate;
+                IconButton(
+                  onPressed: state.loadingTasks ? null : _refresh,
+                  icon: const Icon(Icons.refresh, color: AppColors.gold),
+                ),
+              ],
+            ),
 
-                      // تجاهلي التنبيه إذا التاسك مكتمل
-                      final showDue = due != null && !task.completed;
-
-                      final isOverdue = showDue && due.isBefore(now);
-
-                      // "قريب" خلال 24 ساعة
-                      final isSoon = showDue &&
-                          !isOverdue &&
-                          due.difference(now).inHours <= 24;
-
-                      final borderColor = isOverdue
-                          ? Colors.redAccent
-                          : isSoon
-                          ? Colors.orangeAccent
-                          : Colors.white.withOpacity(0.08);
-
-                      final creator =
-                      tasksState.displayName(task.createdByName );
-                      final takenBy = task.takenByName  == null
-                          ? null
-                          : tasksState.displayName(task.takenByName );
-
-                      final isMine = task.takenByName  == auth.userId;
-
-                      return Container(
-                        margin: const EdgeInsets.symmetric(vertical: 8),
-                        decoration: BoxDecoration(
-                          color: _fieldBg,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: borderColor,
-                            width: (isOverdue || isSoon) ? 1.4 : 1,
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                task.title,
-                                style: TextStyle(
-                                  color: task.completed
-                                      ? Colors.white.withOpacity(0.45)
-                                      : Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  decoration: task.completed
-                                      ? TextDecoration.lineThrough
-                                      : null,
-                                ),
-                              ),
-
-                              if (isOverdue) ...[
-                                const SizedBox(height: 6),
-                                Text(
-                                  s.taskOverdue,
-                                  style: const TextStyle(
-                                    color: Colors.redAccent,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ] else if (isSoon) ...[
-                                const SizedBox(height: 6),
-                                Text(
-                                  s.taskDueSoon,
-                                  style: const TextStyle(
-                                    color: Colors.orangeAccent,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-
-                              const SizedBox(height: 8),
-                              Text(
-                                [
-                                  '${s.addedBy}: $creator',
-                                  '${s.createdAt}: ${task.createdAt.toString().substring(0, 16)}',
-                                  if (due != null)
-                                    '${s.duePrefix}: ${due.toString().substring(0, 16)}',
-                                  takenBy == null
-                                      ? s.taskFree
-                                      : '${s.taskTakenBy}: $takenBy',
-                                ].join('\n'),
-                                style: TextStyle(
-                                  color: Colors.white.withOpacity(0.6),
-                                  fontSize: 12,
-                                  height: 1.35,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Row(
-                                children: [
-                                  TextButton(
-                                    onPressed: () async {
-                                      await tasksState.toggleTake(
-                                        int.parse(task.id),
-                                        groupId: widget.groupId,
-                                        currentUserId: auth.userId!,
-                                      );
-                                    },
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: _brandGold,
-                                    ),
-                                    child: Text(
-                                      task.takenById == null
-                                          ? s.takeTask
-                                          : isMine
-                                          ? s.releaseTask
-                                          : s.reservedTask,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  TextButton.icon(
-                                    onPressed: () async {
-                                      await tasksState.toggleDone(
-                                        int.parse(task.id),
-                                        groupId: widget.groupId,
-                                      );
-                                    },
-                                    style: TextButton.styleFrom(
-                                      foregroundColor: _brandGold,
-                                    ),
-                                    icon: Icon(
-                                      task.completed
-                                          ? Icons.check_circle
-                                          : Icons.check_circle_outline,
-                                      size: 18,
-                                      color: _brandGold,
-                                    ),
-                                    label: Text(s.doneBtn),
-                                  ),
-                                  const Spacer(),
-                                  IconButton(
-                                    onPressed: () async {
-                                      await tasksState.deleteTask(
-                                        int.parse(task.id),
-                                        groupId: widget.groupId,
-                                      );
-                                    },
-                                    icon: Icon(
-                                      Icons.delete_outline,
-                                      color: Colors.red.withOpacity(0.9),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                    childCount: tasksState.tasks.length,
-                  ),
+            if (state.loadingTasks)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: LinearProgressIndicator(
+                  color: AppColors.gold,
+                  backgroundColor: AppColors.card,
                 ),
               ),
+
+            if (state.error != null)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  _tr(
+                    'Could not load or update tasks.',
+                    'Aufgaben konnten nicht geladen oder aktualisiert werden.',
+                    'تعذر تحميل المهام أو تحديثها.',
+                  ),
+                  style: const TextStyle(color: AppColors.error),
+                ),
+              ),
+
+            if (tasks.isEmpty &&
+                hasData &&
+                !state.loadingTasks &&
+                state.error == null)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 40),
+                child: Column(
+                  children: [
+                    const Icon(
+                      Icons.checklist_rounded,
+                      size: 52,
+                      color: AppColors.gold,
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      s.noTasksYet,
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                  ],
+                ),
+              ),
+
+            ...tasks.map((task) => _taskCard(task, state, auth.userId!)),
           ],
         ),
       ),
     );
   }
 
-  Widget _squareIconButton({
-    required IconData icon,
-    required VoidCallback onTap,
+  Widget _progressCard({
+    required int total,
+    required int completed,
+    required int pending,
+    required double progress,
   }) {
-    return Material(
-      color: _fieldBg,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: SizedBox(
-          height: 56,
-          width: 56,
-          child: Center(
-            child: Icon(icon, color: _brandGold, size: 18),
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: AppGradients.darkSurface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.gold.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  _tr('Group progress', 'Gruppenfortschritt', 'تقدم المجموعة'),
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+              Text(
+                '${(progress * 100).round()}%',
+                style: const TextStyle(
+                  color: AppColors.gold,
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
           ),
-        ),
+
+          const SizedBox(height: 16),
+
+          ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 7,
+              color: AppColors.gold,
+              backgroundColor: AppColors.border,
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          Row(
+            children: [
+              _stat(
+                '$total',
+                _tr('Total', 'Gesamt', 'المجموع'),
+                AppColors.gold,
+              ),
+              _stat(
+                '$completed',
+                _tr('Done', 'Erledigt', 'مكتملة'),
+                AppColors.success,
+              ),
+              _stat(
+                '$pending',
+                _tr('Pending', 'Offen', 'معلقة'),
+                AppColors.warning,
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
 
-  Widget _goldButton({required String text, required VoidCallback onPressed}) {
-    return SizedBox(
-      height: 56,
-      child: ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: _brandGold,
-          foregroundColor: _darkBg,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+  Widget _stat(String value, String label, Color color) {
+    return Expanded(
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: TextStyle(
+              color: color,
+              fontSize: 24,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 11,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _taskCard(FamilyTask task, TaskState state, String currentUserId) {
+    final s = context.strings;
+    final now = DateTime.now();
+    final due = task.dueDate;
+
+    final isMine = task.takenById == currentUserId;
+
+    final isOverdue = !task.completed && due != null && due.isBefore(now);
+
+    final isSoon =
+        !task.completed &&
+        due != null &&
+        !isOverdue &&
+        due.difference(now) <= const Duration(hours: 24);
+
+    final accent = task.completed
+        ? AppColors.success
+        : isOverdue
+        ? AppColors.error
+        : isSoon
+        ? AppColors.warning
+        : AppColors.gold;
+
+    final creator = state.displayName(task.createdByName);
+
+    final takenBy = task.takenById == null
+        ? null
+        : state.displayName(task.takenByName);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: AppGradients.darkSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: accent.withValues(alpha: isOverdue || isSoon ? 0.8 : 0.25),
         ),
-        child: Text(
-          '$text →',
-          style: const TextStyle(letterSpacing: 1.2, fontWeight: FontWeight.w700),
-        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  task.title,
+                  style: TextStyle(
+                    color: task.completed
+                        ? AppColors.textSecondary
+                        : AppColors.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    decoration: task.completed
+                        ? TextDecoration.lineThrough
+                        : null,
+                  ),
+                ),
+              ),
+
+              if (task.completed)
+                const Icon(Icons.check_circle, color: AppColors.success),
+            ],
+          ),
+
+          if (isOverdue || isSoon) ...[
+            const SizedBox(height: 8),
+            Text(
+              isOverdue ? s.taskOverdue : s.taskDueSoon,
+              style: TextStyle(
+                color: accent,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+
+          const SizedBox(height: 14),
+
+          if (due != null)
+            _infoRow(Icons.calendar_today_outlined, _formatDate(due), accent),
+
+          _infoRow(
+            Icons.person_outline,
+            '${s.addedBy}: $creator',
+            AppColors.textSecondary,
+          ),
+
+          _infoRow(
+            Icons.schedule,
+            '${s.createdAt}: ${_formatDate(task.createdAt)}',
+            AppColors.textSecondary,
+          ),
+
+          _infoRow(
+            Icons.assignment_ind_outlined,
+            takenBy == null ? s.taskFree : '${s.taskTakenBy}: $takenBy',
+            isMine ? AppColors.gold : AppColors.textSecondary,
+          ),
+
+          const Divider(color: AppColors.border, height: 24),
+
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              TextButton.icon(
+                onPressed:
+                    state.loadingTasks ||
+                        task.completed ||
+                        (task.takenById != null && !isMine)
+                    ? null
+                    : () => _runAction(
+                        () => state.toggleTake(
+                          int.parse(task.id),
+                          groupId: widget.groupId,
+                          currentUserId: currentUserId,
+                        ),
+                      ),
+                style: TextButton.styleFrom(foregroundColor: AppColors.gold),
+                icon: const Icon(Icons.person_add_alt_1_outlined, size: 18),
+                label: Text(
+                  task.takenById == null
+                      ? s.takeTask
+                      : isMine
+                      ? s.releaseTask
+                      : s.reservedTask,
+                ),
+              ),
+
+              TextButton.icon(
+                onPressed: state.loadingTasks
+                    ? null
+                    : () => _runAction(
+                        () => state.toggleDone(
+                          int.parse(task.id),
+                          groupId: widget.groupId,
+                        ),
+                      ),
+                style: TextButton.styleFrom(foregroundColor: AppColors.success),
+                icon: Icon(
+                  task.completed ? Icons.undo : Icons.check_circle_outline,
+                  size: 18,
+                ),
+                label: Text(
+                  task.completed
+                      ? _tr('Undo', 'Rückgängig', 'تراجع')
+                      : s.doneBtn,
+                ),
+              ),
+
+              IconButton(
+                onPressed: state.loadingTasks
+                    ? null
+                    : () => _confirmDelete(task),
+                icon: const Icon(
+                  Icons.delete_outline,
+                  color: AppColors.error,
+                  size: 21,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(IconData icon, String text, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 9),
+      child: Row(
+        children: [
+          Icon(icon, color: color, size: 17),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(text, style: TextStyle(color: color, fontSize: 12)),
+          ),
+        ],
       ),
     );
   }

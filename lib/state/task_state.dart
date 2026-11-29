@@ -146,7 +146,9 @@ class TaskState extends ChangeNotifier {
 
     try {
       // ⚠️ يعتمد على tasks الحالية (شاشة الغروب)
-      final t = tasks.firstWhere((x) => int.parse(x.id) == taskId);
+      final t = (tasksByGroup[groupId] ?? <FamilyTask>[]).firstWhere(
+        (x) => int.parse(x.id) == taskId,
+      );
 
       if (t.takenById == null) {
         await _taskApi.takeTask(groupId: groupId, taskId: taskId);
@@ -184,7 +186,9 @@ class TaskState extends ChangeNotifier {
 
     try {
       // ⚠️ يعتمد على tasks الحالية (شاشة الغروب)
-      final t = tasks.firstWhere((x) => int.parse(x.id) == taskId);
+      final t = (tasksByGroup[groupId] ?? <FamilyTask>[]).firstWhere(
+        (x) => int.parse(x.id) == taskId,
+      );
 
       if (t.completed) {
         await _taskApi.undoDone(groupId: groupId, taskId: taskId);
