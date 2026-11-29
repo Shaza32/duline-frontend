@@ -1,6 +1,5 @@
 // lib/services/auth_api.dart
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/group_summary.dart';
 
@@ -40,6 +39,17 @@ class AuthResult {
       avatarUrl: json['avatarUrl'] as String?,
     );
   }
+}
+
+class AuthRefreshException implements Exception {
+  final int statusCode;
+
+  const AuthRefreshException(this.statusCode);
+
+  bool get isUnauthorized => statusCode == 401 || statusCode == 403;
+
+  @override
+  String toString() => 'Token refresh failed (HTTP $statusCode)';
 }
 
 class AuthApi {
@@ -101,29 +111,30 @@ class AuthApi {
   static Future<String> refresh({required String refreshToken}) async {
     final url = Uri.parse('$apiBaseUrl/api/auth/refresh');
 
-    final res = await http.post(
-      url,
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
-      body: jsonEncode({'refreshToken': refreshToken}),
-    );
-
-    debugPrint('REFRESH status=${res.statusCode}');
+    final res = await http
+        .post(
+          url,
+          headers: {
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+          },
+          body: jsonEncode({'refreshToken': refreshToken}),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (res.statusCode != 200) {
-      throw Exception('Refresh failed: ${res.statusCode}');
+      throw AuthRefreshException(res.statusCode);
     }
 
     final data = jsonDecode(res.body) as Map<String, dynamic>;
-    final token = (data['accessToken'] ?? '') as String;
 
-    if (token.isEmpty) {
-      throw Exception('Refresh returned empty accessToken');
+    final token = data['accessToken'];
+
+    if (token is! String || token.trim().isEmpty) {
+      throw const FormatException('Invalid access token in refresh response');
     }
 
-    return token;
+    return token.trim();
   }
 
   static Future<void> forgotPassword(String email) async {
