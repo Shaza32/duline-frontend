@@ -22,6 +22,26 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
 
   bool _loaded = false;
   bool _busy = false;
+  late final AuthState _auth;
+  late final int _generation;
+
+  bool get _current => mounted && _auth.isCurrentSession(_generation);
+
+  bool _canAccess(int groupId) =>
+      _current && _auth.groups.any((group) => group.id == groupId);
+
+  bool _canAct(int groupId, FamilyTask task, TaskState state) =>
+      _canAccess(groupId) &&
+      (state.tasksByGroup[groupId] ?? <FamilyTask>[]).any(
+        (item) => item.id == task.id && item.takenById == _auth.userId,
+      );
+
+  @override
+  void initState() {
+    super.initState();
+    _auth = context.read<AuthState>();
+    _generation = _auth.sessionGeneration;
+  }
 
   String _tr(String en, String de, String ar) {
     switch (Localizations.localeOf(context).languageCode) {
@@ -50,7 +70,7 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
     final auth = context.read<AuthState>();
     final state = context.read<TaskState>();
 
-    if (auth.userId == null || state.loadingTasks || _busy) {
+    if (!_current || auth.userId == null || state.loadingTasks || _busy) {
       return;
     }
 
@@ -125,21 +145,26 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
     }
   }
 
-  Future<void> _runAction(Future<void> Function() action) async {
+  Future<void> _runAction(
+    int groupId,
+    FamilyTask task,
+    Future<void> Function() action,
+  ) async {
     final state = context.read<TaskState>();
 
-    if (_busy || state.loadingTasks) return;
+    if (!_canAct(groupId, task, state) || _busy || state.loadingTasks) return;
 
     setState(() => _busy = true);
 
     try {
       await action();
+      if (!_canAccess(groupId)) return;
 
       if (state.error != null) {
         throw Exception(state.error);
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!_canAccess(groupId)) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -155,7 +180,7 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
         ),
       );
     } finally {
-      if (mounted) {
+      if (_current) {
         setState(() => _busy = false);
       }
     }
@@ -164,40 +189,63 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
   Future<void> _confirmDelete(FamilyTask task, int groupId) async {
     final state = context.read<TaskState>();
 
+    if (!_canAct(groupId, task, state) || _busy || state.loadingTasks) return;
+
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text(
-          _tr('Delete task?', 'Aufgabe löschen?', 'حذف المهمة؟'),
-          style: const TextStyle(color: AppColors.error),
-        ),
-        content: Text(
-          task.title,
-          style: const TextStyle(color: AppColors.textPrimary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(
-              _tr('Cancel', 'Abbrechen', 'إلغاء'),
-              style: const TextStyle(color: AppColors.textSecondary),
-            ),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              _tr('Delete', 'Löschen', 'حذف'),
+      builder: (dialogContext) => ListenableBuilder(
+        listenable: Listenable.merge([_auth, state]),
+        builder: (context, _) {
+          final allowed = _canAct(groupId, task, state);
+          if (!allowed) {
+            return AlertDialog(
+              backgroundColor: AppColors.surface,
+              content: Text(context.strings.pleaseLoginAgain),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: Text(context.strings.closeBtn),
+                ),
+              ],
+            );
+          }
+          return AlertDialog(
+            backgroundColor: AppColors.surface,
+            title: Text(
+              _tr('Delete task?', 'Aufgabe löschen?', 'حذف المهمة؟'),
               style: const TextStyle(color: AppColors.error),
             ),
-          ),
-        ],
+            content: Text(
+              task.title,
+              style: const TextStyle(color: AppColors.textPrimary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: Text(
+                  _tr('Cancel', 'Abbrechen', 'إلغاء'),
+                  style: const TextStyle(color: AppColors.textSecondary),
+                ),
+              ),
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(dialogContext, _canAct(groupId, task, state)),
+                child: Text(
+                  _tr('Delete', 'Löschen', 'حذف'),
+                  style: const TextStyle(color: AppColors.error),
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
 
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !_canAct(groupId, task, state)) return;
 
     await _runAction(
+      groupId,
+      task,
       () => state.deleteTask(int.parse(task.id), groupId: groupId),
     );
   }
@@ -210,7 +258,7 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
 
     final userId = auth.userId;
 
-    if (userId == null) {
+    if (!_current || userId == null) {
       return Center(
         child: Text(
           s.pleaseLoginAgain,
@@ -333,36 +381,30 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
 
             const SizedBox(height: 24),
 
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: TaskFilter.values.map((filter) {
-                  final selected = filter == _filter;
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: TaskFilter.values.map((filter) {
+                final selected = filter == _filter;
 
-                  return Padding(
-                    padding: const EdgeInsetsDirectional.only(end: 8),
-                    child: ChoiceChip(
-                      label: Text(_filterLabel(filter)),
-                      selected: selected,
-                      showCheckmark: false,
-                      selectedColor: AppColors.gold,
-                      backgroundColor: AppColors.card,
-                      side: BorderSide(
-                        color: selected ? AppColors.gold : AppColors.border,
-                      ),
-                      labelStyle: TextStyle(
-                        color: selected
-                            ? Colors.black
-                            : AppColors.textSecondary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      onSelected: (_) {
-                        setState(() => _filter = filter);
-                      },
-                    ),
-                  );
-                }).toList(),
-              ),
+                return ChoiceChip(
+                  label: Text(_filterLabel(filter)),
+                  selected: selected,
+                  showCheckmark: false,
+                  selectedColor: AppColors.gold,
+                  backgroundColor: AppColors.card,
+                  side: BorderSide(
+                    color: selected ? AppColors.gold : AppColors.border,
+                  ),
+                  labelStyle: TextStyle(
+                    color: selected ? Colors.black : AppColors.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  onSelected: (_) {
+                    setState(() => _filter = filter);
+                  },
+                );
+              }).toList(),
             ),
 
             const SizedBox(height: 20),
@@ -497,7 +539,8 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
         ? AppColors.error
         : AppColors.gold;
 
-    final disabled = state.loadingTasks || _busy;
+    final disabled =
+        !_canAct(groupId, task, state) || state.loadingTasks || _busy;
 
     return Container(
       margin: const EdgeInsets.only(bottom: 14),
@@ -596,6 +639,8 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
                 onPressed: disabled
                     ? null
                     : () => _runAction(
+                        groupId,
+                        task,
                         () => state.toggleDone(
                           int.parse(task.id),
                           groupId: groupId,
@@ -618,6 +663,8 @@ class _MyTasksScreenState extends State<MyTasksScreen> {
                   onPressed: disabled
                       ? null
                       : () => _runAction(
+                          groupId,
+                          task,
                           () => state.toggleTake(
                             int.parse(task.id),
                             groupId: groupId,

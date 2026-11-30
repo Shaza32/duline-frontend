@@ -227,24 +227,29 @@ class ProfileScreen extends StatelessWidget {
                   color: AppColors.error.withValues(alpha: 0.3),
                 ),
               ),
-              child: ListTile(
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 5,
-                ),
-                leading: const Icon(Icons.logout, color: AppColors.error),
-                title: Text(
-                  s.logout,
-                  style: const TextStyle(
-                    color: AppColors.error,
-                    fontWeight: FontWeight.w600,
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(18),
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 5,
                   ),
+                  leading: const Icon(Icons.logout, color: AppColors.error),
+                  title: Text(
+                    s.logout,
+                    style: const TextStyle(
+                      color: AppColors.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.error,
+                  ),
+                  onTap: () => _confirmLogout(context),
                 ),
-                trailing: const Icon(
-                  Icons.chevron_right,
-                  color: AppColors.error,
-                ),
-                onTap: () => _confirmLogout(context),
               ),
             ),
 
@@ -349,48 +354,84 @@ class ProfileScreen extends StatelessWidget {
 
   Future<void> _confirmLogout(BuildContext context) async {
     final auth = context.read<AuthState>();
+    final generation = auth.sessionGeneration;
+    if (!auth.isCurrentSession(generation)) return;
     final s = context.stringsRead;
+    final prompt = _tr(
+      context,
+      'Are you sure you want to log out?',
+      'Möchtest du dich wirklich abmelden?',
+      'هل تريد تسجيل الخروج؟',
+    );
+    final expired = _tr(
+      context,
+      'Session expired. Close this dialog.',
+      'Sitzung abgelaufen. Bitte Fenster schließen.',
+      'انتهت الجلسة. أغلق هذه النافذة.',
+    );
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text(s.logout, style: const TextStyle(color: AppColors.gold)),
-        content: Text(
-          _tr(
-            context,
-            'Are you sure you want to log out?',
-            'Möchtest du dich wirklich abmelden?',
-            'هل تريد تسجيل الخروج؟',
-          ),
-          style: const TextStyle(color: AppColors.textPrimary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(
-              s.cancelBtn,
-              style: const TextStyle(color: AppColors.textSecondary),
-            ),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(
+      builder: (ctx) => ListenableBuilder(
+        listenable: auth,
+        builder: (_, child) {
+          final valid = auth.isCurrentSession(generation);
+          return AlertDialog(
+            backgroundColor: AppColors.surface,
+            title: Text(
               s.logout,
-              style: const TextStyle(color: AppColors.error),
+              style: const TextStyle(color: AppColors.gold),
             ),
-          ),
-        ],
+            content: Text(
+              valid ? prompt : expired,
+              style: const TextStyle(color: AppColors.textPrimary),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(
+                  s.cancelBtn,
+                  style: const TextStyle(color: AppColors.textSecondary),
+                ),
+              ),
+              TextButton(
+                onPressed: valid
+                    ? () {
+                        if (auth.isCurrentSession(generation) &&
+                            ModalRoute.of(ctx)?.isCurrent == true) {
+                          Navigator.pop(ctx, true);
+                        }
+                      }
+                    : null,
+                child: Text(s.logout),
+                style: TextButton.styleFrom(foregroundColor: AppColors.error),
+              ),
+            ],
+          );
+        },
       ),
     );
 
-    if (confirmed != true || !context.mounted) return;
+    if (confirmed != true ||
+        !context.mounted ||
+        !auth.isCurrentSession(generation))
+      return;
 
+    // Capture navigation before logout removes the authenticated subtree.
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = ModalRoute.of(context);
+
+    // Logout invalidates the session synchronously, incrementing its generation.
+    final logoutGeneration = generation + 1;
     await auth.logout(clearAvatar: false);
 
-    if (!context.mounted) return;
-
-    Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+    // Never redirect a newer session after asynchronous cleanup.
+    if (!navigator.mounted ||
+        auth.sessionGeneration != logoutGeneration ||
+        auth.isLoggedIn ||
+        route?.isCurrent != true)
+      return;
+    navigator.pushNamedAndRemoveUntil('/login', (_) => false);
   }
 
   void _showLanguageDialog(BuildContext context) {

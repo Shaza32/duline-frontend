@@ -41,11 +41,11 @@ class HomeScreen extends StatelessWidget {
   }
 
   // Refresh all group tasks
-  Future<void> _refresh(BuildContext context) async {
+  Future<void> _refresh(BuildContext context, int generation) async {
     final auth = context.read<AuthState>();
     final tasks = context.read<TaskState>();
 
-    if (auth.userId == null || tasks.loadingTasks) return;
+    if (!auth.isCurrentSession(generation) || tasks.loadingTasks) return;
 
     final groupIds = auth.groups.map((g) => g.id).toList();
 
@@ -53,7 +53,23 @@ class HomeScreen extends StatelessWidget {
   }
 
   // Group invitation actions
-  void _showGroupActions(BuildContext context, GroupSummary group) {
+  void _showGroupActions(
+    BuildContext context,
+    GroupSummary group,
+    int generation,
+  ) {
+    final auth = context.read<AuthState>();
+    bool allowed({bool owner = false}) =>
+        context.mounted &&
+        auth.isCurrentSession(generation) &&
+        auth.groups.any(
+          (g) =>
+              g.id == group.id &&
+              g.code == group.code &&
+              g.name == group.name &&
+              (!owner || g.role == 'OWNER'),
+        );
+    if (!allowed()) return;
     final s = context.stringsRead;
 
     showModalBottomSheet(
@@ -63,147 +79,170 @@ class HomeScreen extends StatelessWidget {
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (sheetContext) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: AppColors.border,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
+        return ListenableBuilder(
+          listenable: auth,
+          builder: (liveContext, child) {
+            if (!allowed()) {
+              return SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Text(s.pleaseLoginAgain),
                 ),
-                const SizedBox(height: 20),
-                Text(
-                  group.name,
-                  style: const TextStyle(
-                    color: AppColors.lightGold,
-                    fontSize: 21,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Text(
-                  s.inviteCodeTitle,
-                  style: const TextStyle(color: AppColors.textSecondary),
-                ),
-                const SizedBox(height: 10),
-                SelectableText(
-                  group.code,
-                  style: const TextStyle(
-                    color: AppColors.gold,
-                    fontSize: 26,
-                    letterSpacing: 3,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 20),
-                const Divider(color: AppColors.border),
-                ListTile(
-                  leading: const Icon(
-                    Icons.copy_outlined,
-                    color: AppColors.gold,
-                  ),
-                  title: Text(
-                    s.copyCode,
-                    style: const TextStyle(color: AppColors.textPrimary),
-                  ),
-                  onTap: () async {
-                    await Clipboard.setData(ClipboardData(text: group.code));
-
-                    if (!sheetContext.mounted) return;
-
-                    Navigator.pop(sheetContext);
-
-                    if (!context.mounted) return;
-
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(s.codeCopied),
-                        backgroundColor: AppColors.card,
-                        behavior: SnackBarBehavior.floating,
+              );
+            }
+            bool active({bool owner = false}) =>
+                sheetContext.mounted &&
+                ModalRoute.of(sheetContext)?.isCurrent == true &&
+                allowed(owner: owner);
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: AppColors.border,
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                    );
-                  },
-                ),
-                ListTile(
-                  leading: const Icon(
-                    Icons.share_outlined,
-                    color: AppColors.gold,
-                  ),
-                  title: Text(
-                    s.shareCode,
-                    style: const TextStyle(color: AppColors.textPrimary),
-                  ),
-                  onTap: () {
-                    Navigator.pop(sheetContext);
-
-                    final message = s.shareInviteTemplate.replaceAll(
-                      '{code}',
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      group.name,
+                      style: const TextStyle(
+                        color: AppColors.lightGold,
+                        fontSize: 21,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      s.inviteCodeTitle,
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                    const SizedBox(height: 10),
+                    SelectableText(
                       group.code,
-                    );
+                      style: const TextStyle(
+                        color: AppColors.gold,
+                        fontSize: 26,
+                        letterSpacing: 3,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    const Divider(color: AppColors.border),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.copy_outlined,
+                        color: AppColors.gold,
+                      ),
+                      title: Text(
+                        s.copyCode,
+                        style: const TextStyle(color: AppColors.textPrimary),
+                      ),
+                      onTap: () async {
+                        if (!active()) return;
+                        await Clipboard.setData(
+                          ClipboardData(text: group.code),
+                        );
 
-                    Share.share(message);
-                  },
+                        if (!active()) return;
+
+                        Navigator.pop(sheetContext);
+
+                        if (!allowed()) return;
+
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(s.codeCopied),
+                            backgroundColor: AppColors.card,
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      },
+                    ),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.share_outlined,
+                        color: AppColors.gold,
+                      ),
+                      title: Text(
+                        s.shareCode,
+                        style: const TextStyle(color: AppColors.textPrimary),
+                      ),
+                      onTap: () {
+                        if (!active()) return;
+                        Navigator.pop(sheetContext);
+
+                        final message = s.shareInviteTemplate.replaceAll(
+                          '{code}',
+                          group.code,
+                        );
+
+                        Share.share(message);
+                      },
+                    ),
+
+                    // Owner-only group management actions
+                    if (allowed(owner: true)) ...[
+                      const Divider(color: AppColors.border),
+
+                      ListTile(
+                        leading: const Icon(
+                          Icons.edit_outlined,
+                          color: AppColors.gold,
+                        ),
+                        title: Text(
+                          _tr(
+                            context,
+                            en: 'Edit group',
+                            de: 'Gruppe bearbeiten',
+                            ar: 'تعديل المجموعة',
+                          ),
+                          style: const TextStyle(color: AppColors.textPrimary),
+                        ),
+                        onTap: () {
+                          if (!active(owner: true)) return;
+                          Navigator.pop(sheetContext);
+
+                          GroupManagementDialog.show(context, group);
+                        },
+                      ),
+
+                      ListTile(
+                        leading: const Icon(
+                          Icons.delete_outline,
+                          color: AppColors.error,
+                        ),
+                        title: Text(
+                          _tr(
+                            context,
+                            en: 'Delete group',
+                            de: 'Gruppe löschen',
+                            ar: 'حذف المجموعة',
+                          ),
+                          style: const TextStyle(color: AppColors.error),
+                        ),
+                        onTap: () {
+                          if (!active(owner: true)) return;
+                          Navigator.pop(sheetContext);
+
+                          GroupManagementDialog.show(
+                            context,
+                            group,
+                            deleteMode: true,
+                          );
+                        },
+                      ),
+                    ],
+                  ],
                 ),
-
-                // Owner-only group management actions
-                if (group.role == 'OWNER') ...[
-                  const Divider(color: AppColors.border),
-
-                  ListTile(
-                    leading: const Icon(
-                      Icons.edit_outlined,
-                      color: AppColors.gold,
-                    ),
-                    title: Text(
-                      _tr(
-                        context,
-                        en: 'Edit group',
-                        de: 'Gruppe bearbeiten',
-                        ar: 'تعديل المجموعة',
-                      ),
-                      style: const TextStyle(color: AppColors.textPrimary),
-                    ),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-
-                      GroupManagementDialog.show(context, group);
-                    },
-                  ),
-
-                  ListTile(
-                    leading: const Icon(
-                      Icons.delete_outline,
-                      color: AppColors.error,
-                    ),
-                    title: Text(
-                      _tr(
-                        context,
-                        en: 'Delete group',
-                        de: 'Gruppe löschen',
-                        ar: 'حذف المجموعة',
-                      ),
-                      style: const TextStyle(color: AppColors.error),
-                    ),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-
-                      GroupManagementDialog.show(
-                        context,
-                        group,
-                        deleteMode: true,
-                      );
-                    },
-                  ),
-                ],
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -215,7 +254,7 @@ class HomeScreen extends StatelessWidget {
     final taskState = context.watch<TaskState>();
     final s = context.strings;
 
-    if (auth.userId == null) {
+    if (!auth.isLoggedIn) {
       return Center(
         child: Text(
           s.pleaseLoginAgain,
@@ -224,6 +263,8 @@ class HomeScreen extends StatelessWidget {
       );
     }
 
+    final generation = auth.sessionGeneration;
+    bool current() => context.mounted && auth.isCurrentSession(generation);
     final groups = auth.groups;
 
     // Only count tasks belonging to current groups.
@@ -286,7 +327,7 @@ class HomeScreen extends StatelessWidget {
       child: RefreshIndicator(
         color: AppColors.gold,
         backgroundColor: AppColors.surface,
-        onRefresh: () => _refresh(context),
+        onRefresh: () => _refresh(context, generation),
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(18, 20, 18, 30),
@@ -359,7 +400,7 @@ class HomeScreen extends StatelessWidget {
                 IconButton(
                   onPressed: taskState.loadingTasks
                       ? null
-                      : () => _refresh(context),
+                      : () => _refresh(context, generation),
                   tooltip: _tr(
                     context,
                     en: 'Refresh',
@@ -506,8 +547,16 @@ class HomeScreen extends StatelessWidget {
                 completedLabel: completedLabel,
                 pendingLabel: pendingLabel,
                 progressLabel: progressLabel,
-                onTap: () => onOpenGroup(group.id, group.name),
-                onMore: () => _showGroupActions(context, group),
+                onTap: () {
+                  if (!current()) return;
+                  for (final liveGroup in auth.groups) {
+                    if (liveGroup.id == group.id) {
+                      onOpenGroup(liveGroup.id, liveGroup.name);
+                      break;
+                    }
+                  }
+                },
+                onMore: () => _showGroupActions(context, group, generation),
               );
             }),
 
@@ -522,7 +571,9 @@ class HomeScreen extends StatelessWidget {
                 ar: 'إضافة مجموعة',
               ),
               icon: Icons.add,
-              onPressed: onAddGroup,
+              onPressed: () {
+                if (current()) onAddGroup();
+              },
             ),
 
             const SizedBox(height: 20),

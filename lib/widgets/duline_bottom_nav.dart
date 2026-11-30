@@ -49,7 +49,7 @@ class DulineBottomNav extends StatelessWidget {
                 index: 1,
                 icon: Icons.checklist_outlined,
                 selectedIcon: Icons.checklist_rounded,
-                label: s.navTasks,
+                label: s.myTasks,
               ),
               _navItem(
                 index: 2,

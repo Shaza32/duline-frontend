@@ -29,6 +29,7 @@ class AuthState extends ChangeNotifier {
   void _invalidateSession() {
     _sessionGeneration++;
     _firebaseCleanupPending = true;
+
     userId = null;
     email = null;
     name = null;
@@ -40,6 +41,9 @@ class AuthState extends ChangeNotifier {
 
     avatarUrl = null;
     profileImagePath = null;
+
+    // Notify listeners immediately when the session is invalidated.
+    notifyListeners();
   }
 
   Future<void> Function()? _firebaseSignOut;

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../state/auth_state.dart';
 import '../state/task_state.dart';
 import '../theme/app_colors.dart';
 import '../widgets/gold_button.dart';
@@ -8,13 +9,23 @@ import '../widgets/gold_button.dart';
 class TaskCreationDialog extends StatefulWidget {
   final int groupId;
 
-  const TaskCreationDialog({super.key, required this.groupId});
+  final int? sessionGeneration;
+
+  const TaskCreationDialog({
+    super.key,
+    required this.groupId,
+    this.sessionGeneration,
+  });
 
   static Future<void> show(BuildContext context, int groupId) async {
+    final auth = context.read<AuthState>();
+    if (!auth.isLoggedIn || !auth.groups.any((g) => g.id == groupId)) return;
+    final generation = auth.sessionGeneration;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => TaskCreationDialog(groupId: groupId),
+      builder: (_) =>
+          TaskCreationDialog(groupId: groupId, sessionGeneration: generation),
     );
   }
 
@@ -30,6 +41,43 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
   bool _hasDeadline = true;
   bool _loading = false;
   String? _error;
+  late final AuthState _auth;
+  late final int _sessionGeneration;
+
+  bool _creationUnconfirmed = false;
+  bool _membershipInvalidated = false;
+
+  bool get _isCurrentSession =>
+      mounted && _auth.isCurrentSession(_sessionGeneration);
+
+  bool get _hasGroupAccess =>
+      _isCurrentSession &&
+      !_membershipInvalidated &&
+      _auth.groups.any((g) => g.id == widget.groupId);
+
+  @override
+  void initState() {
+    super.initState();
+
+    _auth = context.read<AuthState>();
+    _sessionGeneration = widget.sessionGeneration ?? _auth.sessionGeneration;
+
+    _membershipInvalidated = !_hasGroupAccess;
+    _auth.addListener(_onSessionChanged);
+  }
+
+  void _onSessionChanged() {
+    if (!mounted || _hasGroupAccess) return;
+
+    // Never reactivate a dialog after access has been lost.
+    _membershipInvalidated = true;
+
+    _titleController.clear();
+    setState(() {
+      _loading = false;
+      _error = null;
+    });
+  }
 
   String _tr(String en, String de, String ar) {
     switch (Localizations.localeOf(context).languageCode) {
@@ -44,11 +92,14 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
 
   @override
   void dispose() {
+    _auth.removeListener(_onSessionChanged);
     _titleController.dispose();
+
     super.dispose();
   }
 
   Future<void> _selectDate() async {
+    if (_inputsDisabled) return;
     final now = DateTime.now();
 
     final date = await showDatePicker(
@@ -68,7 +119,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
       ),
     );
 
-    if (date == null || !mounted) return;
+    if (date == null || _inputsDisabled) return;
 
     setState(() {
       _dueAt = DateTime(
@@ -82,7 +133,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
   }
 
   Future<void> _createTask() async {
-    if (_loading) return;
+    if (_inputsDisabled) return;
 
     final title = _titleController.text.trim();
 
@@ -116,35 +167,59 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
     });
 
     try {
-      await tasks.addTask(
+      final result = await tasks.addTask(
         groupId: widget.groupId,
         title: title,
         dueDate: _hasDeadline ? _dueAt : null,
       );
 
-      if (!mounted) return;
+      if (!_hasGroupAccess) return;
 
-      if (tasks.error != null) {
-        throw Exception(tasks.error);
+      switch (result) {
+        case TaskOperationResult.success:
+          if (ModalRoute.of(context)?.isCurrent == true) {
+            Navigator.of(context).pop();
+          } else {
+            _showUnconfirmedCreation();
+          }
+          return;
+        case TaskOperationResult.busy:
+          setState(() {
+            _error = _tr(
+              'Another operation is running. Please wait.',
+              'Ein anderer Vorgang läuft. Bitte warten.',
+              'هناك عملية أخرى قيد التنفيذ. يرجى الانتظار.',
+            );
+          });
+          break;
+        case TaskOperationResult.cancelled:
+        case TaskOperationResult.failed:
+          _showUnconfirmedCreation();
+          break;
       }
-
-      Navigator.of(context).pop();
     } catch (_) {
-      if (!mounted) return;
-
-      setState(() {
-        _error = _tr(
-          'Could not confirm task creation. Refresh the list before retrying.',
-          'Aufgabe konnte nicht bestätigt werden. Bitte Liste aktualisieren.',
-          'تعذر تأكيد إضافة المهمة. حدّث القائمة قبل المحاولة مجدداً.',
-        );
-      });
+      if (_hasGroupAccess) _showUnconfirmedCreation();
     } finally {
-      if (mounted) {
+      if (_hasGroupAccess) {
         setState(() => _loading = false);
       }
     }
   }
+
+  void _showUnconfirmedCreation() {
+    if (!_hasGroupAccess) return;
+    setState(() {
+      _creationUnconfirmed = true;
+      _error = _tr(
+        'Could not confirm task creation. Close this dialog and refresh the task list before retrying.',
+        'Aufgabe konnte nicht bestätigt werden. Bitte Fenster schließen und Aufgabenliste aktualisieren.',
+        'تعذر تأكيد إضافة المهمة. أغلق النافذة وحدّث قائمة المهام قبل المحاولة مجدداً.',
+      );
+    });
+  }
+
+  bool get _inputsDisabled =>
+      _loading || !_hasGroupAccess || _creationUnconfirmed;
 
   Widget _timeDropdown({
     required int value,
@@ -172,7 +247,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
               child: Text(index.toString().padLeft(2, '0')),
             ),
           ),
-          onChanged: _loading ? null : onChanged,
+          onChanged: _inputsDisabled ? null : onChanged,
         ),
       ),
     );
@@ -217,7 +292,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                 TextField(
                   controller: _titleController,
                   autofocus: true,
-                  enabled: !_loading,
+                  enabled: !_inputsDisabled,
                   textCapitalization: TextCapitalization.sentences,
                   style: const TextStyle(color: AppColors.textPrimary),
                   decoration: InputDecoration(
@@ -254,7 +329,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                   ),
                   value: _hasDeadline,
                   activeThumbColor: AppColors.gold,
-                  onChanged: _loading
+                  onChanged: _inputsDisabled
                       ? null
                       : (value) {
                           setState(() {
@@ -290,7 +365,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                       Icons.expand_more,
                       color: AppColors.gold,
                     ),
-                    onTap: _loading ? null : _selectDate,
+                    onTap: _inputsDisabled ? null : _selectDate,
                   ),
 
                   const SizedBox(height: 18),
@@ -311,7 +386,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                             value: _dueAt.hour,
                             count: 24,
                             onChanged: (hour) {
-                              if (hour == null) return;
+                              if (hour == null || _inputsDisabled) return;
 
                               setState(() {
                                 _dueAt = DateTime(
@@ -342,7 +417,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                             value: _dueAt.minute,
                             count: 60,
                             onChanged: (minute) {
-                              if (minute == null) return;
+                              if (minute == null || _inputsDisabled) return;
 
                               setState(() {
                                 _dueAt = DateTime(
@@ -361,7 +436,27 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                   ),
                 ],
 
-                if (_error != null) ...[
+                if (!_isCurrentSession) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _tr(
+                      'Session expired. Close this dialog.',
+                      'Sitzung abgelaufen. Bitte Fenster schließen.',
+                      'انتهت الجلسة. أغلق هذه النافذة.',
+                    ),
+                    style: const TextStyle(color: AppColors.error),
+                  ),
+                ] else if (!_hasGroupAccess) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _tr(
+                      'Group access expired. Close this dialog.',
+                      'Gruppenzugriff abgelaufen. Bitte Fenster schließen.',
+                      'انتهت صلاحية الوصول للمجموعة. أغلق هذه النافذة.',
+                    ),
+                    style: const TextStyle(color: AppColors.error),
+                  ),
+                ] else if (_error != null) ...[
                   const SizedBox(height: 12),
                   Text(_error!, style: const TextStyle(color: AppColors.error)),
                 ],
@@ -371,7 +466,7 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                 GoldButton(
                   text: _tr('Create task', 'Aufgabe erstellen', 'إضافة المهمة'),
                   isLoading: _loading,
-                  onPressed: _loading ? null : _createTask,
+                  onPressed: _inputsDisabled ? null : _createTask,
                 ),
 
                 Center(

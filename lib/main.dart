@@ -13,7 +13,6 @@ import 'screens/main_shell.dart';
 import 'screens/profile_screen.dart';
 
 import 'state/auth_state.dart';
-import 'state/group_state.dart';
 import 'state/task_state.dart';
 import 'state/global_state.dart';
 
@@ -58,14 +57,9 @@ Future<void> main() async {
         // Provide the shared Firebase authentication service.
         Provider<FirebaseAuthService>.value(value: firebaseAuthService),
 
-        ChangeNotifierProxyProvider<ApiClient, TaskState>(
+        // Provide session-aware task state.
+        ChangeNotifierProvider<TaskState>(
           create: (context) => TaskState(apiClient: context.read<ApiClient>()),
-          update: (_, api, state) => state!..updateApi(api),
-        ),
-
-        ChangeNotifierProxyProvider<ApiClient, GroupState>(
-          create: (context) => GroupState(apiClient: context.read<ApiClient>()),
-          update: (_, api, state) => state!..updateApi(api),
         ),
       ],
       child: const FamilyApp(),

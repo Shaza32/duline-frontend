@@ -21,6 +21,15 @@ class GroupTasksScreen extends StatefulWidget {
 }
 
 class _GroupTasksScreenState extends State<GroupTasksScreen> {
+  late final AuthState _auth;
+  late final int _generation;
+
+  bool _canAccess(int groupId) =>
+      mounted &&
+      _auth.isCurrentSession(_generation) &&
+      widget.groupId == groupId &&
+      _auth.groups.any((group) => group.id == groupId);
+
   String _tr(String en, String de, String ar) {
     switch (Localizations.localeOf(context).languageCode) {
       case 'de':
@@ -35,6 +44,8 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
   @override
   void initState() {
     super.initState();
+    _auth = context.read<AuthState>();
+    _generation = _auth.sessionGeneration;
 
     Future.microtask(() {
       if (mounted) _refresh();
@@ -53,7 +64,9 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
   }
 
   Future<void> _refresh() async {
-    await context.read<TaskState>().loadTasks(widget.groupId);
+    final groupId = widget.groupId;
+    if (!_canAccess(groupId)) return;
+    await context.read<TaskState>().loadTasks(groupId);
   }
 
   String _formatDate(DateTime date) {
@@ -94,19 +107,21 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
     return result;
   }
 
-  Future<void> _runAction(Future<void> Function() action) async {
+  Future<void> _runAction(int groupId, Future<void> Function() action) async {
+    if (!_canAccess(groupId)) return;
     final state = context.read<TaskState>();
 
     if (state.loadingTasks) return;
 
     try {
       await action();
+      if (!_canAccess(groupId)) return;
 
       if (state.error != null) {
         throw Exception(state.error);
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!_canAccess(groupId)) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -122,45 +137,72 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
     }
   }
 
-  Future<void> _confirmDelete(FamilyTask task) async {
+  Future<void> _confirmDelete(FamilyTask task, int groupId) async {
+    if (!_canAccess(groupId)) return;
     final state = context.read<TaskState>();
+    final taskId = int.tryParse(task.id);
+    if (taskId == null || state.loadingTasks) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text(
-          _tr('Delete task?', 'Aufgabe löschen?', 'حذف المهمة؟'),
-          style: const TextStyle(color: AppColors.error),
-        ),
-        content: Text(
-          task.title,
-          style: const TextStyle(color: AppColors.textPrimary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(
-              _tr('Cancel', 'Abbrechen', 'إلغاء'),
-              style: const TextStyle(color: AppColors.textSecondary),
-            ),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(
-              _tr('Delete', 'Löschen', 'حذف'),
+      builder: (dialogContext) => Consumer<AuthState>(
+        builder: (context, auth, child) {
+          final valid = _canAccess(groupId);
+          String tr(String en, String de, String ar) {
+            switch (Localizations.localeOf(context).languageCode) {
+              case 'de':
+                return de;
+              case 'ar':
+                return ar;
+              default:
+                return en;
+            }
+          }
+
+          return AlertDialog(
+            backgroundColor: AppColors.surface,
+            title: Text(
+              valid
+                  ? tr('Delete task?', 'Aufgabe löschen?', 'حذف المهمة؟')
+                  : tr(
+                      'Access expired',
+                      'Zugriff abgelaufen',
+                      'انتهت صلاحية الوصول',
+                    ),
               style: const TextStyle(color: AppColors.error),
             ),
-          ),
-        ],
+            content: valid
+                ? Text(
+                    task.title,
+                    style: const TextStyle(color: AppColors.textPrimary),
+                  )
+                : null,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: Text(
+                  tr('Cancel', 'Abbrechen', 'إلغاء'),
+                  style: const TextStyle(color: AppColors.textSecondary),
+                ),
+              ),
+              if (valid)
+                TextButton(
+                  onPressed: () {
+                    if (_canAccess(groupId)) Navigator.pop(dialogContext, true);
+                  },
+                  child: Text(
+                    tr('Delete', 'Löschen', 'حذف'),
+                    style: const TextStyle(color: AppColors.error),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
 
-    if (confirmed != true || !mounted) return;
-
-    await _runAction(
-      () => state.deleteTask(int.parse(task.id), groupId: widget.groupId),
-    );
+    if (confirmed != true || !_canAccess(groupId)) return;
+    await _runAction(groupId, () => state.deleteTask(taskId, groupId: groupId));
   }
 
   @override
@@ -169,8 +211,21 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
     final state = context.watch<TaskState>();
     final s = context.strings;
 
-    if (auth.userId == null) {
+    if (!auth.isCurrentSession(_generation) || auth.userId == null) {
       return Center(child: Text(s.pleaseLoginAgain));
+    }
+
+    final groupId = widget.groupId;
+    if (!_canAccess(groupId)) {
+      return Center(
+        child: Text(
+          _tr(
+            'Group unavailable',
+            'Gruppe nicht verfügbar',
+            'المجموعة غير متاحة',
+          ),
+        ),
+      );
     }
 
     final hasData = state.tasksByGroup.containsKey(widget.groupId);
@@ -214,7 +269,11 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
               icon: Icons.add,
               onPressed: state.loadingTasks
                   ? null
-                  : () => TaskCreationDialog.show(context, widget.groupId),
+                  : () {
+                      if (_canAccess(groupId)) {
+                        TaskCreationDialog.show(context, groupId);
+                      }
+                    },
             ),
 
             const SizedBox(height: 26),
@@ -283,7 +342,9 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
                 ),
               ),
 
-            ...tasks.map((task) => _taskCard(task, state, auth.userId!)),
+            ...tasks.map(
+              (task) => _taskCard(task, state, auth.userId!, groupId),
+            ),
           ],
         ),
       ),
@@ -392,7 +453,12 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
     );
   }
 
-  Widget _taskCard(FamilyTask task, TaskState state, String currentUserId) {
+  Widget _taskCard(
+    FamilyTask task,
+    TaskState state,
+    String currentUserId,
+    int groupId,
+  ) {
     final s = context.strings;
     final now = DateTime.now();
     final due = task.dueDate;
@@ -508,9 +574,10 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
                         (task.takenById != null && !isMine)
                     ? null
                     : () => _runAction(
+                        groupId,
                         () => state.toggleTake(
                           int.parse(task.id),
-                          groupId: widget.groupId,
+                          groupId: groupId,
                           currentUserId: currentUserId,
                         ),
                       ),
@@ -529,9 +596,10 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
                 onPressed: state.loadingTasks
                     ? null
                     : () => _runAction(
+                        groupId,
                         () => state.toggleDone(
                           int.parse(task.id),
-                          groupId: widget.groupId,
+                          groupId: groupId,
                         ),
                       ),
                 style: TextButton.styleFrom(foregroundColor: AppColors.success),
@@ -549,7 +617,7 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
               IconButton(
                 onPressed: state.loadingTasks
                     ? null
-                    : () => _confirmDelete(task),
+                    : () => _confirmDelete(task, groupId),
                 icon: const Icon(
                   Icons.delete_outline,
                   color: AppColors.error,

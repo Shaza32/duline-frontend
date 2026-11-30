@@ -26,12 +26,46 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
+  late final AuthState _auth;
+  late int _generation;
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _auth = context.read<AuthState>();
+    _generation = _auth.sessionGeneration;
+    _auth.addListener(_onAuthChanged);
+  }
+
+  void _onAuthChanged() {
+    if (!mounted) return;
+    final changed = _generation != _auth.sessionGeneration;
+    final removed =
+        _selectedGroupId != null &&
+        !_auth.groups.any((g) => g.id == _selectedGroupId);
+    if (!changed && !removed) return;
+    setState(() {
+      _generation = _auth.sessionGeneration;
+      if (changed) _index = 0;
+      _selectedGroupId = null;
+      _selectedGroupName = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    _auth.removeListener(_onAuthChanged);
+    super.dispose();
+  }
 
   int? _selectedGroupId;
   String? _selectedGroupName;
 
   void openGroup(int groupId, String groupName) {
+    if (!_auth.isCurrentSession(_generation) ||
+        !_auth.groups.any((g) => g.id == groupId))
+      return;
     setState(() {
       _index = 0;
       _selectedGroupId = groupId;
@@ -65,7 +99,7 @@ class _MainShellState extends State<MainShell> {
     }
 
     if (_index == 1) {
-      return s.titleTasks;
+      return s.myTasks;
     }
 
     return s.titleProfile;
@@ -88,14 +122,16 @@ class _MainShellState extends State<MainShell> {
 
   Future<void> _openJoinCreateDialog(BuildContext context) async {
     final s = context.stringsRead;
+    final generation = _auth.sessionGeneration;
+    if (!_auth.isCurrentSession(generation)) return;
 
     final result = await showDialog<String>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const _JoinCreateGroupDialog(),
+      builder: (_) => _JoinCreateGroupDialog(generation: generation),
     );
 
-    if (!mounted) return;
+    if (!mounted || !_auth.isCurrentSession(generation)) return;
 
     if (result == 'joined') {
       _toast(s.joinedSuccessfully);
@@ -108,6 +144,18 @@ class _MainShellState extends State<MainShell> {
   Widget build(BuildContext context) {
     final auth = context.watch<AuthState>();
     final s = context.strings;
+
+    if (!auth.isLoggedIn) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        body: Center(
+          child: Text(
+            s.pleaseLoginAgain,
+            style: const TextStyle(color: AppColors.textSecondary),
+          ),
+        ),
+      );
+    }
 
     final groupsPage = _selectedGroupId == null
         ? HomeScreen(
@@ -248,7 +296,11 @@ class _MainShellState extends State<MainShell> {
           bottom: false,
           child: Material(
             color: AppColors.background,
-            child: IndexedStack(index: _index, children: pages),
+            child: IndexedStack(
+              key: ValueKey(auth.sessionGeneration),
+              index: _index,
+              children: pages,
+            ),
           ),
         ),
 
@@ -263,7 +315,8 @@ class _MainShellState extends State<MainShell> {
 
 // Independent dialog for joining and creating groups.
 class _JoinCreateGroupDialog extends StatefulWidget {
-  const _JoinCreateGroupDialog();
+  final int generation;
+  const _JoinCreateGroupDialog({required this.generation});
 
   @override
   State<_JoinCreateGroupDialog> createState() => _JoinCreateGroupDialogState();
@@ -277,16 +330,39 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
   bool _joining = false;
 
   String? _error;
+  bool _unconfirmed = false;
+  bool _completed = false;
+  late final AuthState _auth;
+
+  bool get _current => mounted && _auth.isCurrentSession(widget.generation);
+  bool get _disabled => _loading || !_current || _unconfirmed || _completed;
+
+  @override
+  void initState() {
+    super.initState();
+    _auth = context.read<AuthState>();
+    _auth.addListener(_onAuthChanged);
+  }
+
+  void _onAuthChanged() {
+    if (!mounted || _current) return;
+    setState(() {
+      _loading = false;
+      _joinController.clear();
+      _createController.clear();
+    });
+  }
 
   @override
   void dispose() {
+    _auth.removeListener(_onAuthChanged);
     _joinController.dispose();
     _createController.dispose();
     super.dispose();
   }
 
   Future<void> _submit({required bool join}) async {
-    if (_loading) return;
+    if (_disabled || ModalRoute.of(context)?.isCurrent != true) return;
 
     final s = context.stringsRead;
 
@@ -302,16 +378,6 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
     }
 
     final api = context.read<ApiClient>();
-    final auth = context.read<AuthState>();
-    final userId = auth.userId;
-
-    if (userId == null) {
-      setState(() {
-        _error = s.pleaseLoginAgain;
-      });
-      return;
-    }
-
     FocusScope.of(context).unfocus();
 
     setState(() {
@@ -326,31 +392,38 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
         body: join ? {'code': value} : {'name': value},
       );
 
+      if (!_current) return;
+
       if (response.statusCode != 200 && response.statusCode != 201) {
         throw Exception('HTTP ${response.statusCode}');
       }
 
       final groupsResponse = await api.get('/api/groups/my');
 
+      if (!_current) return;
+
       if (groupsResponse.statusCode != 200) {
         throw Exception('HTTP ${groupsResponse.statusCode}');
       }
 
-      if (auth.userId != userId) return;
+      await _auth.setGroupsFromJson(groupsResponse.body);
 
-      await auth.setGroupsFromJson(groupsResponse.body);
+      if (!_current) return;
 
-      if (!mounted) return;
-
-      Navigator.of(context).pop(join ? 'joined' : 'created');
+      // A completed request must never pop a different route or be repeated.
+      setState(() => _completed = true);
+      if (ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(join ? 'joined' : 'created');
+      }
     } catch (_) {
-      if (!mounted) return;
+      if (!_current) return;
 
       setState(() {
+        _unconfirmed = true;
         _error = join ? s.joinFailedPrefix : s.createFailedPrefix;
       });
     } finally {
-      if (mounted) {
+      if (_current) {
         setState(() {
           _loading = false;
         });
@@ -406,8 +479,18 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (_error != null) ...[
-                  Text(_error!, style: const TextStyle(color: AppColors.error)),
+                if (_current && _completed) ...[
+                  Text(
+                    _joining ? s.joinedSuccessfully : s.createdSuccessfully,
+                    style: const TextStyle(color: AppColors.textPrimary),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                if (!_current || _error != null) ...[
+                  Text(
+                    !_current ? s.pleaseLoginAgain : _error!,
+                    style: const TextStyle(color: AppColors.error),
+                  ),
                   const SizedBox(height: 14),
                 ],
 
@@ -423,7 +506,7 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
 
                 TextField(
                   controller: _joinController,
-                  enabled: !_loading,
+                  enabled: !_disabled,
                   textCapitalization: TextCapitalization.characters,
                   style: const TextStyle(color: AppColors.textPrimary),
                   decoration: _decoration(s.inviteCodeHint, Icons.key_outlined),
@@ -435,7 +518,7 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
                   text: s.joinBtn,
                   icon: Icons.group_add_outlined,
                   isLoading: _loading && _joining,
-                  onPressed: _loading ? null : () => _submit(join: true),
+                  onPressed: _disabled ? null : () => _submit(join: true),
                 ),
 
                 const SizedBox(height: 22),
@@ -456,7 +539,7 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
 
                 TextField(
                   controller: _createController,
-                  enabled: !_loading,
+                  enabled: !_disabled,
                   maxLength: 255,
                   textCapitalization: TextCapitalization.sentences,
                   style: const TextStyle(color: AppColors.textPrimary),
@@ -472,7 +555,7 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
                   text: s.createBtn,
                   icon: Icons.add,
                   isLoading: _loading && !_joining,
-                  onPressed: _loading ? null : () => _submit(join: false),
+                  onPressed: _disabled ? null : () => _submit(join: false),
                 ),
               ],
             ),
@@ -481,7 +564,13 @@ class _JoinCreateGroupDialogState extends State<_JoinCreateGroupDialog> {
 
         actions: [
           TextButton(
-            onPressed: _loading ? null : () => Navigator.of(context).pop(),
+            onPressed: _loading
+                ? null
+                : () {
+                    if (ModalRoute.of(context)?.isCurrent == true) {
+                      Navigator.of(context).pop();
+                    }
+                  },
             child: Text(
               s.closeBtn,
               style: const TextStyle(color: AppColors.textSecondary),
