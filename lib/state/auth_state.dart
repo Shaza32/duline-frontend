@@ -5,6 +5,72 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/group_summary.dart';
 
 class AuthState extends ChangeNotifier {
+  int _sessionGeneration = 0;
+
+  int get sessionGeneration => _sessionGeneration;
+
+  bool isCurrentSession(int generation) {
+    return isLoggedIn && _sessionGeneration == generation;
+  }
+
+  Future<void> _stateQueue = Future<void>.value();
+
+  Future<void> _serializeState(Future<void> Function() operation) {
+    final next = _stateQueue.then((_) => operation());
+
+    _stateQueue = next.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) {},
+    );
+
+    return next;
+  }
+
+  void _invalidateSession() {
+    _sessionGeneration++;
+    _firebaseCleanupPending = true;
+
+    userId = null;
+    email = null;
+    name = null;
+
+    accessToken = null;
+    refreshToken = null;
+
+    groups = [];
+
+    avatarUrl = null;
+    profileImagePath = null;
+
+    // Notify listeners immediately when the session is invalidated.
+    notifyListeners();
+  }
+
+  Future<void> Function()? _firebaseSignOut;
+
+  bool _firebaseCleanupPending = true;
+
+  bool get firebaseCleanupPending => _firebaseCleanupPending;
+  void configureFirebaseSignOut(Future<void> Function() callback) {
+    _firebaseSignOut = callback;
+  }
+
+  Future<void> _clearFirebaseSession() async {
+    _firebaseCleanupPending = true;
+
+    final signOut = _firebaseSignOut;
+
+    if (signOut == null) return;
+
+    try {
+      await signOut();
+
+      _firebaseCleanupPending = false;
+    } catch (_) {
+      debugPrint('Firebase session cleanup failed');
+    }
+  }
+
   // ========= User =========
   String? userId;
   String? email;
@@ -17,12 +83,8 @@ class AuthState extends ChangeNotifier {
   // ========= Groups =========
   List<GroupSummary> groups = [];
 
-  // ========= Profile image (local path) =========
-  // (اختياري: إذا بدك تعرضي الصورة فوراً بعد اختيارها قبل ما يخلص الرفع)
+  // ========= Profile image =========
   String? profileImagePath;
-
-  // ========= Avatar from backend (URL or relative path) =========
-  // هذا هو اللي رح نعتمد عليه للعرض النهائي بعد الرفع
   String? avatarUrl;
 
   // ========= SharedPreferences keys =========
@@ -32,100 +94,215 @@ class AuthState extends ChangeNotifier {
   static const _kAccessToken = 'accessToken';
   static const _kRefreshToken = 'refreshToken';
   static const _kProfileImagePath = 'profileImagePath';
-
-  // ✅ groups
   static const _kGroupsJson = 'groupsJson';
-
-  // ✅ avatarUrl
   static const _kAvatarUrl = 'avatarUrl';
 
-  // ❗ مفاتيح قديمة (Family) — نخليها بس للمسح والتنظيف
+  // ========= Legacy keys =========
   static const _kFamilyId = 'familyId';
   static const _kFamilyName = 'familyName';
   static const _kFamilyCode = 'familyCode';
 
-  bool get isLoggedIn => accessToken != null && refreshToken != null;
+  bool get isLoggedIn =>
+      accessToken != null &&
+      refreshToken != null &&
+      accessToken!.isNotEmpty &&
+      refreshToken!.isNotEmpty;
 
-  // ========= Boot / Auto login =========
-  Future<void> autoLogin() async {
-    final prefs = await SharedPreferences.getInstance();
+  // ========= Helpers =========
 
-    userId = prefs.getString(_kUserId);
-    email = prefs.getString(_kEmail);
-    name = prefs.getString(_kName);
+  String? _normalizeAvatarUrl(String? value) {
+    final normalized = value?.trim();
 
-    accessToken = prefs.getString(_kAccessToken);
-    refreshToken = prefs.getString(_kRefreshToken);
-
-    profileImagePath = prefs.getString(_kProfileImagePath);
-
-    // ✅ اقرأ avatarUrl
-    avatarUrl = prefs.getString(_kAvatarUrl);
-
-    // ✅ اقرأ groups
-    final groupsStr = prefs.getString(_kGroupsJson);
-    if (groupsStr != null && groupsStr.isNotEmpty) {
-      try {
-        final list = jsonDecode(groupsStr) as List<dynamic>;
-        groups = list
-            .map((e) => GroupSummary.fromJson(e as Map<String, dynamic>))
-            .toList();
-      } catch (_) {
-        groups = [];
-      }
-    } else {
-      groups = [];
+    if (normalized == null || normalized.isEmpty) {
+      return null;
     }
 
-    // تنظيف بيانات قديمة من النسخة السابقة (Family)
+    return normalized;
+  }
+
+  Future<void> _removeLegacyKeys(SharedPreferences prefs) async {
     await prefs.remove(_kFamilyId);
     await prefs.remove(_kFamilyName);
     await prefs.remove(_kFamilyCode);
+  }
 
-    notifyListeners();
+  String _encodeGroups(List<GroupSummary> items) {
+    return jsonEncode(
+      items
+          .map(
+            (g) => {'id': g.id, 'name': g.name, 'code': g.code, 'role': g.role},
+          )
+          .toList(),
+    );
+  }
+
+  // ========= Boot / Auto login =========
+
+  Future<void> autoLogin() {
+    // Invalidate any previous in-memory session.
+    _invalidateSession();
+
+    final generation = _sessionGeneration;
+
+    return _serializeState(() async {
+      if (_sessionGeneration != generation) return;
+
+      await _clearFirebaseSession();
+
+      if (_sessionGeneration != generation) return;
+
+      final prefs = await SharedPreferences.getInstance();
+
+      final storedUserId = prefs.getString(_kUserId);
+      final storedEmail = prefs.getString(_kEmail);
+      final storedName = prefs.getString(_kName);
+      final storedAccessToken = prefs.getString(_kAccessToken);
+      final storedRefreshToken = prefs.getString(_kRefreshToken);
+
+      final hasValidSession =
+          storedUserId != null &&
+          storedUserId.trim().isNotEmpty &&
+          storedAccessToken != null &&
+          storedAccessToken.trim().isNotEmpty &&
+          storedRefreshToken != null &&
+          storedRefreshToken.trim().isNotEmpty;
+
+      if (!hasValidSession) {
+        // Clear invalid persisted session data directly.
+        // Do not call clear() inside the state queue.
+        await prefs.remove(_kAccessToken);
+        await prefs.remove(_kRefreshToken);
+        await prefs.remove(_kUserId);
+        await prefs.remove(_kEmail);
+        await prefs.remove(_kName);
+        await prefs.remove(_kGroupsJson);
+        await prefs.remove(_kAvatarUrl);
+        await prefs.remove(_kProfileImagePath);
+
+        await _removeLegacyKeys(prefs);
+
+        if (_sessionGeneration == generation) {
+          notifyListeners();
+        }
+
+        return;
+      }
+
+      final storedAvatar = _normalizeAvatarUrl(prefs.getString(_kAvatarUrl));
+
+      List<GroupSummary> storedGroups = [];
+
+      final groupsStr = prefs.getString(_kGroupsJson);
+
+      if (groupsStr != null && groupsStr.isNotEmpty) {
+        try {
+          final list = jsonDecode(groupsStr) as List<dynamic>;
+
+          storedGroups = list
+              .map((e) => GroupSummary.fromJson(e as Map<String, dynamic>))
+              .toList();
+        } catch (_) {
+          storedGroups = [];
+        }
+      }
+
+      await prefs.remove(_kProfileImagePath);
+      await _removeLegacyKeys(prefs);
+
+      // Never restore a superseded session.
+      if (_sessionGeneration != generation) return;
+
+      userId = storedUserId;
+      email = storedEmail;
+      name = storedName;
+      accessToken = storedAccessToken;
+      refreshToken = storedRefreshToken;
+
+      groups = storedGroups;
+      avatarUrl = storedAvatar;
+      profileImagePath = null;
+
+      notifyListeners();
+    });
   }
 
   // ========= Name =========
-  Future<void> setName(String newName) async {
-    name = newName;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kName, newName);
-    notifyListeners();
+
+  Future<void> setName(String newName) {
+    return _updateSession((prefs) async {
+      name = newName;
+
+      await prefs.setString(_kName, newName);
+    });
   }
 
-  // ✅ Alias للـ UI اللي كتبتيه
   Future<void> setNameLocal(String newName) => setName(newName);
 
-  // ========= AvatarUrl (from backend) =========
-  Future<void> setAvatarUrl(String newUrl) async {
-    avatarUrl = newUrl;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kAvatarUrl, newUrl);
-    notifyListeners();
+  // ========= Avatar URL =========
+
+  Future<void> setAvatarUrl(String newUrl) {
+    return _updateSession((prefs) async {
+      final normalized = _normalizeAvatarUrl(newUrl);
+
+      avatarUrl = normalized;
+      profileImagePath = null;
+
+      if (normalized != null) {
+        await prefs.setString(_kAvatarUrl, normalized);
+      } else {
+        await prefs.remove(_kAvatarUrl);
+      }
+
+      await prefs.remove(_kProfileImagePath);
+    });
   }
 
-  // ========= Profile Image (local path) =========
+  Future<void> clearAvatarUrl() {
+    return _updateSession((prefs) async {
+      avatarUrl = null;
+      profileImagePath = null;
+
+      await prefs.remove(_kAvatarUrl);
+      await prefs.remove(_kProfileImagePath);
+    });
+  }
+
+  // ========= Temporary local profile image =========
+
   Future<void> loadProfileImage() async {
+    // Local images are temporary and must not
+    // be restored from a previous session.
     final prefs = await SharedPreferences.getInstance();
-    profileImagePath = prefs.getString(_kProfileImagePath);
+
+    await prefs.remove(_kProfileImagePath);
+
+    if (!isLoggedIn) {
+      profileImagePath = null;
+    }
+
     notifyListeners();
   }
 
   Future<void> setProfileImage(String path) async {
+    if (!isLoggedIn) return;
+
+    // Keep the local preview in memory only.
     profileImagePath = path;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kProfileImagePath, path);
+
     notifyListeners();
   }
 
   Future<void> clearProfileImage() async {
     profileImagePath = null;
+
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kProfileImagePath);
+
     notifyListeners();
   }
 
-  // ========= Auth =========
+  // ========= Authentication =========
+
   Future<void> setUser({
     required String id,
     required String email,
@@ -133,119 +310,149 @@ class AuthState extends ChangeNotifier {
     required String accessToken,
     required String refreshToken,
     required List<GroupSummary> groups,
-    String? avatarUrl, // ✅ جديد (إذا الباك اند رجعه)
-  }) async {
-    userId = id;
-    this.email = email;
-    this.name = name;
-    this.accessToken = accessToken;
-    this.refreshToken = refreshToken;
-    this.groups = groups;
+    String? avatarUrl,
+  }) {
+    // Invalidate the previous session immediately.
+    _invalidateSession();
 
-    // ✅ خزني avatarUrl لو موجود
-    this.avatarUrl = avatarUrl;
+    final generation = _sessionGeneration;
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kUserId, id);
-    await prefs.setString(_kEmail, email);
-    await prefs.setString(_kName, name);
-    await prefs.setString(_kAccessToken, accessToken);
-    await prefs.setString(_kRefreshToken, refreshToken);
+    return _serializeState(() async {
+      // Ignore superseded authentication operations.
+      if (_sessionGeneration != generation) return;
 
-    // ✅ خزّن groups
-    final groupsJson = jsonEncode(groups
-        .map((g) => {
-      'id': g.id,
-      'name': g.name,
-      'code': g.code,
-      'role': g.role,
-    })
-        .toList());
-    await prefs.setString(_kGroupsJson, groupsJson);
+      await _clearFirebaseSession();
 
-    // ✅ خزّن avatarUrl أو امسحه
-    if (avatarUrl != null && avatarUrl.isNotEmpty) {
-      await prefs.setString(_kAvatarUrl, avatarUrl);
-    } else {
-      await prefs.remove(_kAvatarUrl);
+      if (_sessionGeneration != generation) return;
+
+      final prefs = await SharedPreferences.getInstance();
+
+      if (_sessionGeneration != generation) return;
+
+      final normalizedAvatar = _normalizeAvatarUrl(avatarUrl);
+
+      await prefs.setString(_kUserId, id);
+      await prefs.setString(_kEmail, email);
+      await prefs.setString(_kName, name);
+      await prefs.setString(_kAccessToken, accessToken);
+      await prefs.setString(_kRefreshToken, refreshToken);
+
+      await prefs.setString(_kGroupsJson, _encodeGroups(groups));
+
+      await prefs.remove(_kProfileImagePath);
+
+      if (normalizedAvatar != null) {
+        await prefs.setString(_kAvatarUrl, normalizedAvatar);
+      } else {
+        await prefs.remove(_kAvatarUrl);
+      }
+
+      await _removeLegacyKeys(prefs);
+
+      // Do not activate an outdated session.
+      if (_sessionGeneration != generation) return;
+
+      userId = id;
+      this.email = email;
+      this.name = name;
+      this.accessToken = accessToken;
+      this.refreshToken = refreshToken;
+      this.groups = List<GroupSummary>.of(groups);
+
+      profileImagePath = null;
+      this.avatarUrl = normalizedAvatar;
+
+      notifyListeners();
+    });
+  }
+
+  Future<void> _updateSession(
+    Future<void> Function(SharedPreferences prefs) operation,
+  ) {
+    final generation = _sessionGeneration;
+
+    if (!isCurrentSession(generation)) {
+      return Future<void>.value();
     }
 
-    // تنظيف family keys لو كانوا موجودين
-    await prefs.remove(_kFamilyId);
-    await prefs.remove(_kFamilyName);
-    await prefs.remove(_kFamilyCode);
+    return _serializeState(() async {
+      if (!isCurrentSession(generation)) return;
 
-    notifyListeners();
+      final prefs = await SharedPreferences.getInstance();
+
+      if (!isCurrentSession(generation)) return;
+
+      await operation(prefs);
+
+      if (isCurrentSession(generation)) {
+        notifyListeners();
+      }
+    });
+  }
+  // ========= Access token =========
+
+  Future<void> setAccessToken(String newAccessToken) {
+    return _updateSession((prefs) async {
+      accessToken = newAccessToken;
+
+      await prefs.setString(_kAccessToken, newAccessToken);
+    });
   }
 
-  Future<void> setAccessToken(String newAccessToken) async {
-    accessToken = newAccessToken;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kAccessToken, newAccessToken);
-    notifyListeners();
-  }
+  // ========= Groups =========
 
   Future<void> setGroupsFromJson(String body) async {
     final decoded = jsonDecode(body) as List<dynamic>;
+
     final newGroups = decoded
         .map((e) => GroupSummary.fromJson(e as Map<String, dynamic>))
         .toList();
+
     await setGroups(newGroups);
   }
 
-  // ✅ إذا رجعلك AuthResponse جديد (login/register) وبدك تحدثي groups لحالها
-  Future<void> setGroups(List<GroupSummary> newGroups) async {
-    groups = newGroups;
-    final prefs = await SharedPreferences.getInstance();
-    final groupsJson = jsonEncode(newGroups
-        .map((g) => {
-      'id': g.id,
-      'name': g.name,
-      'code': g.code,
-      'role': g.role,
-    })
-        .toList());
-    await prefs.setString(_kGroupsJson, groupsJson);
-    notifyListeners();
+  Future<void> setGroups(List<GroupSummary> newGroups) {
+    final snapshot = List<GroupSummary>.of(newGroups);
+
+    return _updateSession((prefs) async {
+      groups = snapshot;
+
+      await prefs.setString(_kGroupsJson, _encodeGroups(snapshot));
+    });
   }
+
+  // ========= Logout =========
 
   Future<void> logout({bool clearAvatar = false}) async {
+    // Keep the parameter for compatibility with
+    // existing callers. Local avatar data is always
+    // cleared when the user logs out.
     await clear();
-    if (clearAvatar) {
-      await clearProfileImage(); // local path
-      await clearAvatarUrl();    // ✅ new
-    }
-  }
-  Future<void> clearAvatarUrl() async {
-    avatarUrl = null;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_kAvatarUrl);
-    notifyListeners();
   }
 
-  Future<void> clear() async {
-    userId = null;
-    email = null;
-    name = null;
-    accessToken = null;
-    refreshToken = null;
-    groups = [];
-    avatarUrl = null;
+  // ========= Clear session =========
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_kUserId);
-    await prefs.remove(_kEmail);
-    await prefs.remove(_kName);
-    await prefs.remove(_kAccessToken);
-    await prefs.remove(_kRefreshToken);
-    await prefs.remove(_kGroupsJson);
-    await prefs.remove(_kAvatarUrl);
+  Future<void> clear() {
+    // Invalidate the current session immediately.
+    _invalidateSession();
 
-    // تنظيف family keys لو كانوا موجودين
-    await prefs.remove(_kFamilyId);
-    await prefs.remove(_kFamilyName);
-    await prefs.remove(_kFamilyCode);
+    return _serializeState(() async {
+      final prefs = await SharedPreferences.getInstance();
 
-    notifyListeners();
+      await prefs.remove(_kAccessToken);
+      await prefs.remove(_kRefreshToken);
+      await prefs.remove(_kUserId);
+      await prefs.remove(_kEmail);
+      await prefs.remove(_kName);
+      await prefs.remove(_kGroupsJson);
+      await prefs.remove(_kAvatarUrl);
+      await prefs.remove(_kProfileImagePath);
+
+      await _removeLegacyKeys(prefs);
+
+      await _clearFirebaseSession();
+
+      notifyListeners();
+    });
   }
 }

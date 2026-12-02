@@ -1,4 +1,3 @@
-// lib/screens/personal_info_screen.dart
 import 'dart:io';
 
 import 'package:firebase_storage/firebase_storage.dart';
@@ -8,8 +7,12 @@ import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 
 import '../services/api_client.dart';
+import '../services/firebase_auth_service.dart';
 import '../state/auth_state.dart';
 import '../localization/strings_ext.dart';
+import '../theme/app_colors.dart';
+import '../theme/app_gradients.dart';
+import '../widgets/gold_button.dart';
 
 class PersonalInfoScreen extends StatefulWidget {
   const PersonalInfoScreen({super.key});
@@ -19,26 +22,41 @@ class PersonalInfoScreen extends StatefulWidget {
 }
 
 class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
+  late final int _screenGeneration;
+
   final _nameCtrl = TextEditingController();
   final _oldPassCtrl = TextEditingController();
   final _newPassCtrl = TextEditingController();
+  final _confirmPassCtrl = TextEditingController();
 
   bool _savingName = false;
   bool _savingPass = false;
   bool _uploadingPhoto = false;
   bool _deletingAccount = false;
 
-  String? _msg;
+  bool _hideOld = true;
+  bool _hideNew = true;
+  bool _hideConfirm = true;
 
-  static const Color _brandGold = Color(0xFFD4AF37);
-  static const Color _darkBg = Color(0xFF2F2F2F);
-  static const Color _cardBg = Color(0xFF3A3A3A);
+  bool get _busy =>
+      _savingName || _savingPass || _uploadingPhoto || _deletingAccount;
+
+  String _tr(String en, String de, String ar) {
+    switch (Localizations.localeOf(context).languageCode) {
+      case 'de':
+        return de;
+      case 'ar':
+        return ar;
+      default:
+        return en;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    final auth = context.read<AuthState>();
-    _nameCtrl.text = auth.name ?? '';
+    _screenGeneration = context.read<AuthState>().sessionGeneration;
+    _nameCtrl.text = context.read<AuthState>().name ?? '';
   }
 
   @override
@@ -46,105 +64,183 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     _nameCtrl.dispose();
     _oldPassCtrl.dispose();
     _newPassCtrl.dispose();
+    _confirmPassCtrl.dispose();
     super.dispose();
   }
 
-  void _setMsg(String? m) => setState(() => _msg = m);
+  void _toast(String message, {bool isError = false}) {
+    if (!mounted) return;
 
-  void _toast(String msg, {bool isError = false}) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        backgroundColor: _cardBg,
+        backgroundColor: AppColors.card,
         behavior: SnackBarBehavior.floating,
         content: Text(
-          msg,
+          message,
           style: TextStyle(
-            color: isError ? Colors.redAccent : Colors.white,
+            color: isError ? AppColors.error : AppColors.success,
           ),
         ),
       ),
     );
   }
 
-  // ---------- PROFILE: NAME ----------
+  String _operationError() {
+    return _tr(
+      'Operation failed. Please try again.',
+      'Vorgang fehlgeschlagen. Bitte erneut versuchen.',
+      'تعذرت العملية. يرجى المحاولة مجدداً.',
+    );
+  }
+
+  // Save the profile name.
   Future<void> _saveName() async {
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
+
     final s = context.stringsRead;
+    final auth = context.read<AuthState>();
+    final api = context.read<ApiClient>();
+    final uid = auth.userId;
 
-    final newName = _nameCtrl.text.trim();
-    if (newName.isEmpty) return;
+    final name = _nameCtrl.text.trim();
 
-    setState(() {
-      _savingName = true;
-      _msg = null;
-    });
+    if (uid == null) {
+      _toast(s.sessionExpiredPleaseRelogin, isError: true);
+      return;
+    }
+
+    if (name.isEmpty) {
+      _toast(s.nameRequiredSaveFirst, isError: true);
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+
+    setState(() => _savingName = true);
 
     try {
-      final api = context.read<ApiClient>();
-      final res = await api.put('/api/auth/me', body: {'name': newName});
+      final res = await api.put('/api/auth/me', body: {'name': name});
 
       if (res.statusCode != 200) {
-        throw Exception('${res.statusCode} ${res.body}');
+        throw Exception('HTTP ${res.statusCode}');
       }
 
-      context.read<AuthState>().setNameLocal(newName);
+      if (!mounted ||
+          !auth.isCurrentSession(_screenGeneration) ||
+          auth.userId != uid)
+        return;
 
-      _setMsg(s.nameUpdated);
+      await auth.setNameLocal(name);
+      if (!mounted || !auth.isCurrentSession(_screenGeneration)) return;
+
       _toast(s.nameUpdated);
-    } catch (e) {
-      final msg = '${s.errorPrefix}: $e';
-      _setMsg(msg);
-      _toast(msg, isError: true);
+    } catch (_) {
+      if (mounted && auth.isCurrentSession(_screenGeneration)) {
+        _toast(_operationError(), isError: true);
+      }
     } finally {
-      if (mounted) setState(() => _savingName = false);
+      if (mounted) {
+        setState(() => _savingName = false);
+      }
     }
   }
 
-  // ---------- PROFILE: PASSWORD ----------
+  // Change the password after confirmation.
   Future<void> _changePassword() async {
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
+
     final s = context.stringsRead;
+    final auth = context.read<AuthState>();
+    final api = context.read<ApiClient>();
 
-    final oldPass = _oldPassCtrl.text.trim();
-    final newPass = _newPassCtrl.text.trim();
-    if (oldPass.isEmpty || newPass.isEmpty) return;
+    final oldPassword = _oldPassCtrl.text;
+    final newPassword = _newPassCtrl.text;
+    final confirmation = _confirmPassCtrl.text;
 
-    setState(() {
-      _savingPass = true;
-      _msg = null;
-    });
+    if (oldPassword.isEmpty || newPassword.isEmpty || confirmation.isEmpty) {
+      _toast(
+        _tr(
+          'Please fill in all password fields.',
+          'Bitte alle Passwortfelder ausfüllen.',
+          'يرجى تعبئة جميع حقول كلمة المرور.',
+        ),
+        isError: true,
+      );
+      return;
+    }
+
+    if (newPassword != confirmation) {
+      _toast(
+        _tr(
+          'Passwords do not match.',
+          'Die Passwörter stimmen nicht überein.',
+          'كلمتا المرور غير متطابقتين.',
+        ),
+        isError: true,
+      );
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+
+    setState(() => _savingPass = true);
 
     try {
-      final api = context.read<ApiClient>();
-      final res = await api.put('/api/auth/change-password', body: {
-        'oldPassword': oldPass,
-        'newPassword': newPass,
-      });
+      final res = await api.put(
+        '/api/auth/change-password',
+        body: {'oldPassword': oldPassword, 'newPassword': newPassword},
+      );
 
       if (res.statusCode != 200) {
-        throw Exception('${res.statusCode} ${res.body}');
+        throw Exception('HTTP ${res.statusCode}');
       }
+
+      if (!mounted || !auth.isCurrentSession(_screenGeneration)) return;
 
       _oldPassCtrl.clear();
       _newPassCtrl.clear();
+      _confirmPassCtrl.clear();
 
-      _setMsg(s.passwordChanged);
+      setState(() {
+        _hideOld = true;
+        _hideNew = true;
+        _hideConfirm = true;
+      });
+
       _toast(s.passwordChanged);
-    } catch (e) {
-      final msg = '${s.errorPrefix}: $e';
-      _setMsg(msg);
-      _toast(msg, isError: true);
+    } catch (_) {
+      if (mounted && auth.isCurrentSession(_screenGeneration)) {
+        _toast(
+          _tr(
+            'Password update failed. Check your current password.',
+            'Passwortänderung fehlgeschlagen. Prüfe dein aktuelles Passwort.',
+            'تعذر تحديث كلمة المرور. تحققي من كلمة المرور الحالية.',
+          ),
+          isError: true,
+        );
+      }
     } finally {
-      if (mounted) setState(() => _savingPass = false);
+      if (mounted) {
+        setState(() => _savingPass = false);
+      }
     }
   }
 
-  // ---------- FIREBASE STORAGE HELPERS ----------
+  // Upload the avatar to the existing Firebase Storage path.
   Future<String> _uploadToFirebaseStorage({
     required String userId,
     required File file,
+    required bool Function() sameSession,
   }) async {
-    // نثبت الامتداد (وبنسمي الملف ثابت)
     final ext = p.extension(file.path).toLowerCase();
-    final safeExt = (ext == '.png') ? '.png' : '.jpg';
+
+    if (ext != '.png' && ext != '.jpg' && ext != '.jpeg') {
+      throw Exception('Unsupported image format');
+    }
+
+    final safeExt = ext == '.png' ? '.png' : '.jpg';
 
     final ref = FirebaseStorage.instance
         .ref()
@@ -152,20 +248,289 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         .child(userId)
         .child('avatar$safeExt');
 
+    if (!sameSession()) throw StateError('Authentication session changed');
     await ref.putFile(
       file,
       SettableMetadata(
         contentType: safeExt == '.png' ? 'image/png' : 'image/jpeg',
-        cacheControl: 'public,max-age=3600',
+        cacheControl: 'no-cache',
       ),
     );
 
-    return await ref.getDownloadURL();
+    if (!sameSession()) throw StateError('Authentication session changed');
+    return ref.getDownloadURL();
   }
 
-  Future<void> _deleteAvatarFromStorage(String userId) async {
-    // محاولة حذف png و jpg (لأنه ممكن المستخدم رفع نوع مختلف)
-    Future<void> tryDelete(String name) async {
+  Future<void> _showPhotoOptions() async {
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
+    final auth = context.read<AuthState>();
+    final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    final hasPhoto = _avatarProvider(auth) != null;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      isDismissible: true,
+      enableDrag: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.account_circle_outlined,
+                color: AppColors.gold,
+                size: 44,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                context.stringsRead.changePhoto,
+                style: const TextStyle(
+                  color: AppColors.gold,
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 20),
+              _photoOption(
+                ctx,
+                Icons.camera_alt_outlined,
+                _tr('Take a photo', 'Foto aufnehmen', 'التقاط صورة'),
+                'camera',
+              ),
+              _photoOption(
+                ctx,
+                Icons.photo_library_outlined,
+                _tr(
+                  'Choose from gallery',
+                  'Aus Galerie auswählen',
+                  'اختيار من المعرض',
+                ),
+                'gallery',
+              ),
+              if (hasPhoto)
+                _photoOption(
+                  ctx,
+                  Icons.delete_outline,
+                  _tr('Remove photo', 'Foto entfernen', 'حذف الصورة'),
+                  'remove',
+                  danger: true,
+                ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.gold,
+                    side: const BorderSide(color: AppColors.gold),
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text(context.stringsRead.cancelBtn),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted ||
+        auth.userId != uid ||
+        auth.refreshToken != refreshToken ||
+        !auth.isCurrentSession(_screenGeneration) ||
+        action == null)
+      return;
+    if (action == 'remove') {
+      await _confirmRemovePhoto();
+    } else {
+      await _pickAndUploadPhoto(
+        action == 'camera' ? ImageSource.camera : ImageSource.gallery,
+      );
+    }
+  }
+
+  Widget _photoOption(
+    BuildContext ctx,
+    IconData icon,
+    String label,
+    String action, {
+    bool danger = false,
+  }) {
+    final color = danger ? AppColors.error : AppColors.gold;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(14),
+        child: ListTile(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          leading: Icon(icon, color: color),
+          title: Text(
+            label,
+            style: TextStyle(
+              color: danger ? AppColors.error : AppColors.textPrimary,
+            ),
+          ),
+          trailing: Icon(Icons.chevron_right, color: color),
+          onTap: () => Navigator.pop(ctx, action),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndUploadPhoto(ImageSource source) async {
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
+    final s = context.stringsRead;
+    final auth = context.read<AuthState>();
+    final api = context.read<ApiClient>();
+    final firebaseAuth = context.read<FirebaseAuthService>();
+    final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    bool sameSession() =>
+        auth.isCurrentSession(_screenGeneration) &&
+        auth.userId == uid &&
+        auth.refreshToken == refreshToken;
+    if (uid == null || uid.isEmpty) {
+      _toast(s.sessionExpiredPleaseRelogin, isError: true);
+      return;
+    }
+    setState(() => _uploadingPhoto = true);
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
+      if (picked == null || !mounted || !sameSession()) return;
+      await firebaseAuth.ensureAuthenticated();
+      if (!mounted || !sameSession()) return;
+      final url = await _uploadToFirebaseStorage(
+        userId: uid,
+        file: File(picked.path),
+        sameSession: sameSession,
+      );
+      if (!sameSession()) return;
+      final uri = Uri.parse(url);
+      final displayUrl = uri
+          .replace(
+            queryParameters: {
+              ...uri.queryParameters,
+              't': DateTime.now().millisecondsSinceEpoch.toString(),
+            },
+          )
+          .toString();
+      final res = await api.put(
+        '/api/auth/me',
+        body: {'avatarUrl': displayUrl},
+      );
+      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
+      if (!sameSession()) return;
+      await auth.setAvatarUrl(displayUrl);
+      if (!mounted || !sameSession()) return;
+      _toast(s.photoUpdated);
+    } catch (_) {
+      if (mounted && auth.isCurrentSession(_screenGeneration))
+        _toast(_operationError(), isError: true);
+    } finally {
+      if (mounted) setState(() => _uploadingPhoto = false);
+    }
+  }
+
+  Future<void> _confirmRemovePhoto() async {
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
+    final auth = context.read<AuthState>();
+    final api = context.read<ApiClient>();
+    final firebaseAuth = context.read<FirebaseAuthService>();
+    final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    bool sameSession() =>
+        auth.isCurrentSession(_screenGeneration) &&
+        auth.userId == uid &&
+        auth.refreshToken == refreshToken;
+    if (uid == null || uid.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(
+          _tr('Remove photo?', 'Foto entfernen?', 'حذف الصورة؟'),
+          style: const TextStyle(color: AppColors.error),
+        ),
+        content: Text(
+          _tr(
+            'Your profile will no longer display this photo.',
+            'Dein Profil zeigt dieses Foto nicht mehr an.',
+            'لن تظهر هذه الصورة في ملفك الشخصي بعد الآن.',
+          ),
+          style: const TextStyle(color: AppColors.textPrimary),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(
+              context.stringsRead.cancelBtn,
+              style: const TextStyle(color: AppColors.gold),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(
+              context.stringsRead.deleteBtn,
+              style: const TextStyle(color: AppColors.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !sameSession() || _busy) return;
+    setState(() => _uploadingPhoto = true);
+    try {
+      await firebaseAuth.ensureAuthenticated();
+      if (!mounted || !sameSession()) return;
+      final res = await api.put('/api/auth/me', body: {'avatarUrl': ''});
+      if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
+      if (!sameSession()) return;
+      await auth.clearAvatarUrl();
+      if (!sameSession()) return;
+      final cleaned = await _deleteAvatarFromStorage(uid, sameSession);
+      if (!mounted || !sameSession()) return;
+      _toast(
+        cleaned
+            ? _tr('Photo removed.', 'Foto entfernt.', 'تم حذف الصورة.')
+            : _tr(
+                'Photo removed from profile, but storage cleanup failed.',
+                'Profilfoto entfernt, aber Speicherbereinigung fehlgeschlagen.',
+                'تمت إزالة الصورة من الملف الشخصي، لكن تعذر حذف الملف من التخزين.',
+              ),
+        isError: !cleaned,
+      );
+    } catch (_) {
+      if (mounted && auth.isCurrentSession(_screenGeneration))
+        _toast(_operationError(), isError: true);
+    } finally {
+      if (mounted) setState(() => _uploadingPhoto = false);
+    }
+  }
+
+  // Best-effort cleanup of existing avatar files.
+  Future<bool> _deleteAvatarFromStorage(
+    String userId,
+    bool Function() sameSession,
+  ) async {
+    var success = true;
+    for (final name in ['avatar.jpg', 'avatar.png']) {
+      if (!sameSession()) return false;
       try {
         await FirebaseStorage.instance
             .ref()
@@ -173,108 +538,46 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
             .child(userId)
             .child(name)
             .delete();
+      } on FirebaseException catch (e) {
+        if (e.code != 'object-not-found') success = false;
       } catch (_) {
-        // تجاهل: إذا الملف غير موجود
+        success = false;
       }
     }
-
-    await tryDelete('avatar.jpg');
-    await tryDelete('avatar.png');
+    return success;
   }
 
-  // ---------- PROFILE: PHOTO (NEW FLOW) ----------
-  Future<void> _pickAndUploadPhoto() async {
-    final s = context.stringsRead;
-
-    setState(() {
-      _uploadingPhoto = true;
-      _msg = null;
-    });
-
-    try {
-      final auth = context.read<AuthState>();
-      final api = context.read<ApiClient>();
-
-      // ✅ لازم هيك مو toString()
-      final uid = auth.userId;
-      if (uid == null || uid.isEmpty) {
-        _toast(s.sessionExpiredPleaseRelogin, isError: true);
-        return;
-      }
-
-      final picker = ImagePicker();
-      final picked = await picker.pickImage(
-        source: ImageSource.gallery,
-        imageQuality: 85,
-      );
-
-      if (picked == null) return;
-
-      final file = File(picked.path);
-
-      // 1) Upload to Firebase Storage
-      final url = await _uploadToFirebaseStorage(userId: uid, file: file);
-
-      // ✅ 2) Save in backend: ابعتي name كمان حتى ما يرجع 400
-      final currentName = (auth.name ?? '').trim();
-      if (currentName.isEmpty) {
-        _toast(s.nameRequiredSaveFirst, isError: true);
-        return;
-      }
-
-      final res = await api.put('/api/auth/me', body: {
-        'name': currentName,
-        'avatarUrl': url,
-      });
-
-      if (res.statusCode != 200) {
-        throw Exception('${res.statusCode} ${res.body}');
-      }
-
-      // 3) Update local state (cache buster)
-      final displayUrl = '$url?t=${DateTime.now().millisecondsSinceEpoch}';
-      await auth.setAvatarUrl(displayUrl);
-
-      if (mounted) setState(() {});
-      _setMsg(s.photoUpdated);
-      _toast(s.photoUpdated);
-    }catch (e) {
-      final msg = '${s.errorPrefix}: $e';
-      _setMsg(msg);
-      _toast(msg, isError: true);
-    } finally {
-      if (mounted) setState(() => _uploadingPhoto = false);
-    }
-  }
-
-  // ---------- DELETE ACCOUNT ----------
   Future<void> _confirmDeleteAccount() async {
-    if (_deletingAccount) return;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
 
     final s = context.stringsRead;
+    final auth = context.read<AuthState>();
+    final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
 
-    final ok = await showDialog<bool>(
+    final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: _cardBg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
         title: Text(
           s.deleteAccountDialogTitle,
-          style: const TextStyle(color: _brandGold, letterSpacing: 1.1),
+          style: const TextStyle(
+            color: AppColors.error,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         content: Text(
           s.deleteAccountDialogBody,
-          style: TextStyle(color: Colors.white.withOpacity(0.75)),
+          style: const TextStyle(color: AppColors.textPrimary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
             child: Text(
               s.cancelBtn,
-              style: TextStyle(
-                color: Colors.white.withOpacity(0.75),
-                letterSpacing: 1.0,
-              ),
+              style: const TextStyle(color: AppColors.textSecondary),
             ),
           ),
           TextButton(
@@ -282,9 +585,8 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
             child: Text(
               s.deleteBtn,
               style: const TextStyle(
-                color: Colors.redAccent,
-                letterSpacing: 1.0,
-                fontWeight: FontWeight.w700,
+                color: AppColors.error,
+                fontWeight: FontWeight.bold,
               ),
             ),
           ),
@@ -292,101 +594,178 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
       ),
     );
 
-    if (ok == true) {
-      await _deleteAccount();
-    }
+    if (confirmed != true ||
+        !mounted ||
+        !auth.isCurrentSession(_screenGeneration) ||
+        auth.userId != uid ||
+        auth.refreshToken != refreshToken)
+      return;
+
+    await _deleteAccount();
   }
 
   Future<void> _deleteAccount() async {
-    final s = context.stringsRead;
+    if (_busy || !context.read<AuthState>().isCurrentSession(_screenGeneration))
+      return;
 
-    setState(() {
-      _deletingAccount = true;
-      _msg = null;
-    });
+    final s = context.stringsRead;
+    final auth = context.read<AuthState>();
+    final api = context.read<ApiClient>();
+    final uid = auth.userId;
+    final refreshToken = auth.refreshToken;
+    bool sameSession() =>
+        auth.isCurrentSession(_screenGeneration) &&
+        auth.userId == uid &&
+        auth.refreshToken == refreshToken;
+
+    if (uid == null || uid.isEmpty) {
+      _toast(s.sessionExpiredPleaseRelogin, isError: true);
+      return;
+    }
+
+    setState(() => _deletingAccount = true);
 
     try {
-      final api = context.read<ApiClient>();
-      final auth = context.read<AuthState>();
-      final uid = auth.userId;
-      if (uid == null || uid.isEmpty) {
-        _toast('Session expired. Please re-login.', isError: true);
-        return;
-      }
-      await _deleteAvatarFromStorage(uid);
-
-
+      // Account deletion and Firebase cleanup must be handled by the backend.
       final res = await api.delete('/api/auth/me');
+
       if (res.statusCode != 200 && res.statusCode != 204) {
-        throw Exception('${res.statusCode} ${res.body}');
+        throw Exception('HTTP ${res.statusCode}');
       }
+
+      if (!sameSession()) return;
 
       await auth.logout(clearAvatar: true);
 
-      if (!mounted) return;
-      Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+      if (!mounted ||
+          auth.isLoggedIn ||
+          auth.sessionGeneration != _screenGeneration + 1)
+        return;
 
       _toast(s.accountDeleted);
-    } catch (e) {
-      final msg = '${s.errorPrefix}: $e';
-      _setMsg(msg);
-      _toast(s.errorDeletingAccount, isError: true);
+
+      Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+    } catch (_) {
+      if (mounted && sameSession())
+        _toast(s.errorDeletingAccount, isError: true);
     } finally {
-      if (mounted) setState(() => _deletingAccount = false);
+      if (mounted) {
+        setState(() => _deletingAccount = false);
+      }
     }
   }
 
-  // ---------- UI HELPERS ----------
+  // Shared input decoration.
   InputDecoration _dec({
     required String label,
-    String? hint,
-    IconData? icon,
+    required IconData icon,
+    Widget? suffix,
   }) {
     return InputDecoration(
       labelText: label,
-      hintText: hint,
-      labelStyle: TextStyle(color: Colors.white.withOpacity(0.55)),
-      hintStyle: TextStyle(color: Colors.white.withOpacity(0.35)),
-      prefixIcon: icon == null ? null : Icon(icon, color: _brandGold, size: 18),
+      labelStyle: const TextStyle(color: AppColors.textSecondary, fontSize: 14),
+      prefixIcon: Icon(icon, color: AppColors.gold, size: 20),
+      suffixIcon: suffix,
       filled: true,
-      fillColor: Colors.white.withOpacity(0.06),
+      fillColor: AppColors.card,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: const BorderSide(color: AppColors.border),
+      ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(color: Colors.white.withOpacity(0.10)),
+        borderSide: const BorderSide(color: AppColors.border),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: _brandGold),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Colors.redAccent),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: Colors.redAccent),
+        borderSide: const BorderSide(color: AppColors.gold),
       ),
     );
   }
 
-  ButtonStyle _goldButtonStyle() {
-    return ElevatedButton.styleFrom(
-      backgroundColor: _brandGold,
-      foregroundColor: _darkBg,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      elevation: 0,
-      padding: const EdgeInsets.symmetric(vertical: 14),
+  Widget _passwordField({
+    required TextEditingController controller,
+    required String label,
+    required bool hidden,
+    required VoidCallback toggle,
+  }) {
+    return TextField(
+      controller: controller,
+      enabled: !_busy,
+      obscureText: hidden,
+      autocorrect: false,
+      enableSuggestions: false,
+      style: const TextStyle(color: AppColors.textPrimary, fontSize: 15),
+      decoration: _dec(
+        label: label,
+        icon: Icons.lock_outline,
+        suffix: IconButton(
+          onPressed: _busy ? null : toggle,
+          tooltip: hidden
+              ? _tr('Show password', 'Passwort anzeigen', 'إظهار كلمة المرور')
+              : _tr(
+                  'Hide password',
+                  'Passwort ausblenden',
+                  'إخفاء كلمة المرور',
+                ),
+          icon: Icon(
+            hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+            color: AppColors.textSecondary,
+            size: 21,
+          ),
+        ),
+      ),
     );
   }
 
-  ButtonStyle _dangerButtonStyle() {
-    return ElevatedButton.styleFrom(
-      backgroundColor: Colors.redAccent.withOpacity(0.95),
-      foregroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      elevation: 0,
-      padding: const EdgeInsets.symmetric(vertical: 14),
+  Widget _sectionTitle(String title, {bool danger = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Text(
+        title,
+        style: TextStyle(
+          color: danger ? AppColors.error : AppColors.lightGold,
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.8,
+        ),
+      ),
     );
+  }
+
+  Widget _card(List<Widget> children, {bool danger = false}) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: AppGradients.darkSurface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: (danger ? AppColors.error : AppColors.gold).withValues(
+            alpha: 0.25,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+
+  ImageProvider? _avatarProvider(AuthState auth) {
+    final url = auth.avatarUrl;
+    final path = auth.profileImagePath;
+
+    if (url != null && url.isNotEmpty) {
+      return NetworkImage(url);
+    }
+
+    if (path != null && path.isNotEmpty && File(path).existsSync()) {
+      return FileImage(File(path));
+    }
+
+    return null;
   }
 
   @override
@@ -394,294 +773,293 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     final auth = context.watch<AuthState>();
     final s = context.strings;
 
-    final avatarUrl = auth.avatarUrl;
-    final initials = (auth.name?.trim().isNotEmpty ?? false)
-        ? auth.name!.trim().characters.first.toUpperCase()
+    final avatar = _avatarProvider(auth);
+    final name = auth.name?.trim() ?? '';
+
+    final initial = name.isNotEmpty
+        ? name.characters.first.toUpperCase()
         : s.unknownUserInitial;
 
-    return Scaffold(
-      backgroundColor: _darkBg,
-      appBar: AppBar(
-        backgroundColor: _darkBg,
-        elevation: 0,
-        centerTitle: true,
-        title: Text(
-          s.personalInfoTitle,
-          style: const TextStyle(color: _brandGold, letterSpacing: 1.2),
-        ),
-        iconTheme: IconThemeData(color: Colors.white.withOpacity(0.85)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          if (_msg != null)
-            Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: _msg!.startsWith(s.errorPrefix)
-                    ? Colors.red.withOpacity(0.12)
-                    : Colors.green.withOpacity(0.10),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: _msg!.startsWith(s.errorPrefix)
-                      ? Colors.red.withOpacity(0.25)
-                      : Colors.green.withOpacity(0.20),
-                ),
-              ),
-              child: Text(
-                _msg!,
-                style: TextStyle(
-                  color: _msg!.startsWith(s.errorPrefix)
-                      ? Colors.redAccent
-                      : Colors.white.withOpacity(0.9),
-                ),
-              ),
-            ),
-
-          // PHOTO CARD
-          Container(
-            decoration: BoxDecoration(
-              color: _cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withOpacity(0.08)),
-            ),
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                InkWell(
-                  onTap: _uploadingPhoto ? null : _pickAndUploadPhoto,
-                  borderRadius: BorderRadius.circular(999),
-                  child: CircleAvatar(
-                    radius: 34,
-                    backgroundColor: Colors.white.withOpacity(0.06),
-                    backgroundImage: (avatarUrl != null && avatarUrl.isNotEmpty)
-                        ? NetworkImage(avatarUrl)
-                        : null,
-                    child: (avatarUrl == null || avatarUrl.isEmpty)
-                        ? Text(
-                      initials,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        color: _brandGold,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    )
-                        : null,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: SizedBox(
-                    height: 48,
-                    child: ElevatedButton.icon(
-                      onPressed: _uploadingPhoto ? null : _pickAndUploadPhoto,
-                      style: _goldButtonStyle(),
-                      icon: const Icon(Icons.photo_camera),
-                      label:
-                      Text(_uploadingPhoto ? s.uploading : s.changePhoto),
-                    ),
-                  ),
-                ),
-              ],
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(
+          backgroundColor: AppColors.background,
+          surfaceTintColor: Colors.transparent,
+          foregroundColor: AppColors.gold,
+          elevation: 0,
+          centerTitle: true,
+          title: Text(
+            s.personalInfoTitle,
+            style: const TextStyle(
+              color: AppColors.gold,
+              fontWeight: FontWeight.w700,
+              fontSize: 19,
             ),
           ),
-
-          const SizedBox(height: 16),
-
-          // NAME CARD
-          Container(
-            decoration: BoxDecoration(
-              color: _cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withOpacity(0.08)),
-            ),
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  s.nameSectionTitle,
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.6),
-                    fontSize: 11,
-                    letterSpacing: 1.5,
-                  ),
+        ),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(18, 24, 18, 36),
+            children: [
+              // Profile photo.
+              Center(
+                child: Column(
+                  children: [
+                    GestureDetector(
+                      onTap: _busy ? null : _showPhotoOptions,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: AppGradients.gold,
+                            ),
+                            child: CircleAvatar(
+                              radius: 50,
+                              backgroundColor: AppColors.card,
+                              backgroundImage: avatar,
+                              child: avatar == null
+                                  ? Text(
+                                      initial,
+                                      style: const TextStyle(
+                                        color: AppColors.gold,
+                                        fontSize: 36,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    )
+                                  : null,
+                            ),
+                          ),
+                          PositionedDirectional(
+                            end: 0,
+                            bottom: 0,
+                            child: Container(
+                              padding: const EdgeInsets.all(9),
+                              decoration: BoxDecoration(
+                                color: AppColors.gold,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: AppColors.background,
+                                  width: 3,
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.camera_alt_outlined,
+                                color: Colors.black,
+                                size: 19,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextButton.icon(
+                      onPressed: _busy ? null : _showPhotoOptions,
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.gold,
+                      ),
+                      icon: _uploadingPhoto
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.gold,
+                              ),
+                            )
+                          : const Icon(Icons.photo_library_outlined, size: 19),
+                      label: Text(
+                        _uploadingPhoto ? s.uploading : s.changePhoto,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
+              ),
+
+              const SizedBox(height: 28),
+
+              // Personal information.
+              _sectionTitle(
+                _tr(
+                  'PERSONAL DETAILS',
+                  'PERSÖNLICHE DATEN',
+                  'البيانات الشخصية',
+                ),
+              ),
+
+              _card([
                 TextField(
                   controller: _nameCtrl,
-                  style: const TextStyle(color: Colors.white),
-                  decoration:
-                  _dec(label: s.yourNameLabel, icon: Icons.badge_outlined),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: ElevatedButton(
-                    onPressed: _savingName ? null : _saveName,
-                    style: _goldButtonStyle(),
-                    child: _savingName
-                        ? const SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                        : Text(
-                      s.saveNameBtn,
-                      style: const TextStyle(
-                        letterSpacing: 1.2,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                  enabled: !_busy,
+                  textCapitalization: TextCapitalization.words,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 15,
+                  ),
+                  decoration: _dec(
+                    label: s.yourNameLabel,
+                    icon: Icons.person_outline,
                   ),
                 ),
-              ],
-            ),
-          ),
 
-          const SizedBox(height: 16),
+                const SizedBox(height: 18),
 
-          // EMAIL CARD
-          Container(
-            decoration: BoxDecoration(
-              color: _cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withOpacity(0.08)),
-            ),
-            child: ListTile(
-              leading: const Icon(Icons.email_outlined, color: _brandGold),
-              title: Text(
-                s.emailLabel,
-                style: TextStyle(color: Colors.white.withOpacity(0.85)),
-              ),
-              subtitle: Text(
-                auth.email ?? '-',
-                style: TextStyle(color: Colors.white.withOpacity(0.55)),
-              ),
-            ),
-          ),
+                TextField(
+                  readOnly: true,
+                  controller: null,
+                  decoration:
+                      _dec(
+                        label: s.emailLabel,
+                        icon: Icons.email_outlined,
+                        suffix: const Icon(
+                          Icons.lock_outline,
+                          color: AppColors.textSecondary,
+                          size: 18,
+                        ),
+                      ).copyWith(
+                        hintText: auth.email ?? '-',
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                        hintStyle: const TextStyle(
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                ),
 
-          const SizedBox(height: 16),
+                const SizedBox(height: 20),
 
-          // PASSWORD CARD
-          Container(
-            decoration: BoxDecoration(
-              color: _cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withOpacity(0.08)),
-            ),
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+                GoldButton(
+                  text: s.saveNameBtn,
+                  icon: Icons.save_outlined,
+                  isLoading: _savingName,
+                  onPressed: _busy ? null : _saveName,
+                ),
+              ]),
+
+              const SizedBox(height: 30),
+
+              // Password settings.
+              _sectionTitle(_tr('SECURITY', 'SICHERHEIT', 'الأمان')),
+
+              _card([
                 Text(
                   s.changePasswordSectionTitle,
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.6),
-                    fontSize: 11,
-                    letterSpacing: 1.5,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 12),
-                TextField(
+
+                const SizedBox(height: 20),
+
+                _passwordField(
                   controller: _oldPassCtrl,
-                  obscureText: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration:
-                  _dec(label: s.oldPasswordLabel, icon: Icons.lock_outline),
+                  label: s.oldPasswordLabel,
+                  hidden: _hideOld,
+                  toggle: () {
+                    setState(() => _hideOld = !_hideOld);
+                  },
                 ),
-                const SizedBox(height: 12),
-                TextField(
+
+                const SizedBox(height: 14),
+
+                _passwordField(
                   controller: _newPassCtrl,
-                  obscureText: true,
-                  style: const TextStyle(color: Colors.white),
-                  decoration:
-                  _dec(label: s.newPasswordLabel, icon: Icons.lock_reset),
+                  label: s.newPasswordLabel,
+                  hidden: _hideNew,
+                  toggle: () {
+                    setState(() => _hideNew = !_hideNew);
+                  },
                 ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: ElevatedButton(
-                    onPressed: _savingPass ? null : _changePassword,
-                    style: _goldButtonStyle(),
-                    child: _savingPass
-                        ? const SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                        : Text(
-                      s.updatePasswordBtn,
-                      style: const TextStyle(
-                        letterSpacing: 1.2,
-                        fontWeight: FontWeight.w700,
+
+                const SizedBox(height: 14),
+
+                _passwordField(
+                  controller: _confirmPassCtrl,
+                  label: _tr(
+                    'Confirm new password',
+                    'Neues Passwort bestätigen',
+                    'تأكيد كلمة المرور الجديدة',
+                  ),
+                  hidden: _hideConfirm,
+                  toggle: () {
+                    setState(() => _hideConfirm = !_hideConfirm);
+                  },
+                ),
+
+                const SizedBox(height: 22),
+
+                GoldButton(
+                  text: s.updatePasswordBtn,
+                  icon: Icons.lock_reset,
+                  isLoading: _savingPass,
+                  onPressed: _busy ? null : _changePassword,
+                ),
+              ]),
+
+              const SizedBox(height: 30),
+
+              // Account deletion.
+              _sectionTitle(s.dangerZoneTitle, danger: true),
+
+              _card([
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      color: AppColors.error,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        s.deletePermanentHint,
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 13,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
-          ),
 
-          const SizedBox(height: 16),
+                const SizedBox(height: 18),
 
-          // DELETE ACCOUNT CARD
-          Container(
-            decoration: BoxDecoration(
-              color: _cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withOpacity(0.08)),
-            ),
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  s.dangerZoneTitle,
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.6),
-                    fontSize: 11,
-                    letterSpacing: 1.5,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  s.deletePermanentHint,
-                  style: TextStyle(color: Colors.white.withOpacity(0.55)),
-                ),
-                const SizedBox(height: 12),
                 SizedBox(
                   width: double.infinity,
                   height: 52,
-                  child: ElevatedButton.icon(
-                    onPressed: _deletingAccount ? null : _confirmDeleteAccount,
-                    style: _dangerButtonStyle(),
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : _confirmDeleteAccount,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.error,
+                      side: const BorderSide(color: AppColors.error),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
                     icon: _deletingAccount
                         ? const SizedBox(
-                      height: 18,
-                      width: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                        : const Icon(Icons.delete_forever),
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.error,
+                            ),
+                          )
+                        : const Icon(Icons.delete_outline),
                     label: Text(
                       _deletingAccount ? s.deleting : s.deleteAccountBtn,
-                      style: const TextStyle(
-                        letterSpacing: 1.2,
-                        fontWeight: FontWeight.w800,
-                      ),
                     ),
                   ),
                 ),
-              ],
-            ),
+              ], danger: true),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

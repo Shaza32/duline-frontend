@@ -3,7 +3,7 @@ import 'package:provider/provider.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-import 'firebase_options.dart'; // ✅ إذا موجود عندك
+import 'firebase_options.dart';
 import 'localization/app_strings.dart';
 
 import 'screens/splash_screen.dart';
@@ -13,43 +13,53 @@ import 'screens/main_shell.dart';
 import 'screens/profile_screen.dart';
 
 import 'state/auth_state.dart';
-import 'state/group_state.dart';
 import 'state/task_state.dart';
 import 'state/global_state.dart';
 
 import 'services/api_client.dart';
+import 'services/firebase_auth_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // ✅ الأفضل تمرير الخيارات (حسب مشروعك)
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  // Initialize Firebase.
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
+  // Initialize application authentication state.
   final auth = AuthState();
+
+  // Reuse a single API client.
+  final apiClient = ApiClient(auth: auth);
+
+  // Initialize Firebase authentication service.
+  final firebaseAuthService = FirebaseAuthService(api: apiClient);
+
+  // Synchronize backend logout with Firebase logout.
+  auth.configureFirebaseSignOut(firebaseAuthService.signOut);
+
+  // Restore the backend session after Firebase cleanup.
   await auth.autoLogin();
 
   runApp(
     MultiProvider(
       providers: [
-        ChangeNotifierProvider.value(value: auth),
+        ChangeNotifierProvider<AuthState>.value(value: auth),
 
-        // ✅ اللغة لازم تكون GlobalState
         ChangeNotifierProvider(create: (_) => GlobalState()),
 
-        ProxyProvider<AuthState, ApiClient>(
-          update: (_, authState, __) => ApiClient(auth: authState),
+        // Provide the shared API client.
+        Provider<ApiClient>(
+          create: (_) => apiClient,
+          dispose: (_, client) => client.dispose(),
+          lazy: false,
         ),
 
-        ChangeNotifierProxyProvider<ApiClient, TaskState>(
+        // Provide the shared Firebase authentication service.
+        Provider<FirebaseAuthService>.value(value: firebaseAuthService),
+
+        // Provide session-aware task state.
+        ChangeNotifierProvider<TaskState>(
           create: (context) => TaskState(apiClient: context.read<ApiClient>()),
-          update: (_, api, state) => state!..updateApi(api),
-        ),
-
-        ChangeNotifierProxyProvider<ApiClient, GroupState>(
-          create: (context) => GroupState(apiClient: context.read<ApiClient>()),
-          update: (_, api, state) => state!..updateApi(api),
         ),
       ],
       child: const FamilyApp(),
@@ -81,18 +91,13 @@ class FamilyApp extends StatelessWidget {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           title: 'DULINE',
-          theme: ThemeData(
-            useMaterial3: true,
-            colorSchemeSeed: Colors.teal,
-          ),
 
-          // ✅ اللغة
+          theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
+
           locale: locale,
-          supportedLocales: const [
-            Locale('en'),
-            Locale('de'),
-            Locale('ar'),
-          ],
+
+          supportedLocales: const [Locale('en'), Locale('de'), Locale('ar')],
+
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
@@ -100,6 +105,7 @@ class FamilyApp extends StatelessWidget {
           ],
 
           initialRoute: '/',
+
           routes: {
             '/': (_) => const SplashScreen(),
             '/login': (_) => const LoginScreen(),

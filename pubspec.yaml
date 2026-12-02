@@ -34,8 +34,12 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  integration_test:
+    sdk: flutter
 
 flutter:
   uses-material-design: true
   assets:
     - assets/Duline_logo.png
+    - assets/duline_logo_new.png
+    - assets/duline_background.png

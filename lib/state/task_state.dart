@@ -4,228 +4,423 @@ import '../localization/app_strings.dart';
 import '../models/family_task.dart';
 import '../services/api_client.dart';
 import '../services/task_api.dart';
+import 'auth_state.dart';
+
+enum TaskOperationResult { success, busy, cancelled, failed }
 
 class TaskState extends ChangeNotifier {
-  ApiClient apiClient;
-  late TaskApi _taskApi;
+  final ApiClient apiClient;
+  late final TaskApi _taskApi;
+  late final AuthState _auth;
+
+  late int _sessionGeneration;
+  Set<int> _memberGroups = {};
+
+  Set<int> _currentGroups() => _auth.isLoggedIn
+      ? _auth.groups.map((group) => group.id).toSet()
+      : <int>{};
+
+  bool _hasGroupAccess(int groupId) =>
+      !_disposed &&
+      _auth.isLoggedIn &&
+      _auth.groups.any((group) => group.id == groupId);
+
+  bool _disposed = false;
+  int _operationId = 0;
+  Set<int> _operationGroups = {};
 
   TaskState({required this.apiClient}) {
+    _auth = apiClient.auth;
     _taskApi = TaskApi(client: apiClient);
+    _sessionGeneration = _auth.sessionGeneration;
+    _memberGroups = _currentGroups();
+
+    _auth.addListener(_onAuthChanged);
   }
 
-  void updateApi(ApiClient api) {
-    apiClient = api;
-    _taskApi = TaskApi(client: apiClient);
+  // ========= Session lifecycle =========
+
+  void _onAuthChanged() {
+    if (_disposed) return;
+
+    final nextGroups = _currentGroups();
+    final sessionChanged = _sessionGeneration != _auth.sessionGeneration;
+    final lostGroups = _memberGroups.difference(nextGroups);
+    _memberGroups = nextGroups;
+    if (!sessionChanged && lostGroups.isEmpty) return;
+
+    _sessionGeneration = _auth.sessionGeneration;
+    _operationId++;
+    if (sessionChanged) {
+      _tasksByGroup.clear();
+    } else {
+      _tasksByGroup.removeWhere((id, _) => !nextGroups.contains(id));
+    }
+    if (sessionChanged || !nextGroups.contains(_activeGroupId)) {
+      _activeGroupId = null;
+    }
+    _loadingTasks = false;
+    _error = null;
+
+    notifyListeners();
   }
 
-  // ========= Language (SINGLE SOURCE OF TRUTH) =========
+  bool _isCurrentSession(int generation) {
+    return !_disposed && _auth.isCurrentSession(generation);
+  }
+
+  bool _isCurrentOperation(int generation, int operation) {
+    return _isCurrentSession(generation) &&
+        _operationId == operation &&
+        _operationGroups.every(_hasGroupAccess);
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _operationId++;
+
+    _auth.removeListener(_onAuthChanged);
+    _tasksByGroup.clear();
+
+    super.dispose();
+  }
+
+  // ========= Language =========
+
   AppLang _currentLang = AppLang.en;
+
   AppLang get currentLang => _currentLang;
 
   AppStrings get strings => kStrings[_currentLang] ?? kStrings[AppLang.en]!;
 
   void switchLang(AppLang lang) {
-    if (_currentLang == lang) return;
+    if (_disposed || _currentLang == lang) return;
+
     _currentLang = lang;
     notifyListeners();
   }
 
   // ========= Data =========
-  // شاشة الغروب تعتمد عليها
-  List<FamilyTask> tasks = [];
 
-  // ✅ جديد: كل التاسكس مجمعة من كل الغروبات (لشاشة Tasks)
-  final Map<int, List<FamilyTask>> tasksByGroup = {};
+  final Map<int, List<FamilyTask>> _tasksByGroup = {};
 
-  bool loadingTasks = false;
-  String? error;
+  int? _activeGroupId;
+
+  bool _loadingTasks = false;
+  String? _error;
+
+  bool get loadingTasks => _loadingTasks;
+
+  String? get error => _error;
+
+  Map<int, List<FamilyTask>> get tasksByGroup => Map.unmodifiable(
+    Map<int, List<FamilyTask>>.fromEntries(
+      _tasksByGroup.entries.where((entry) => _hasGroupAccess(entry.key)),
+    ),
+  );
+
+  List<FamilyTask> get tasks =>
+      tasksByGroup[_activeGroupId] ?? const <FamilyTask>[];
+
+  List<FamilyTask> get allTasks =>
+      List.unmodifiable(tasksByGroup.values.expand((items) => items));
 
   // ========= Helpers =========
+
   String displayName(String? userId) => userId ?? '-';
 
-  List<FamilyTask> get allTasks => tasksByGroup.values.expand((e) => e).toList();
-
   List<FamilyTask> myTasks(String currentUserId, {bool hideCompleted = true}) {
-    return allTasks.where((t) {
-      if (t.takenById != currentUserId) return false;
-      if (hideCompleted && t.completed) return false;
+    if (!_auth.isLoggedIn || _auth.userId != currentUserId) {
+      return [];
+    }
+
+    return allTasks.where((task) {
+      if (task.takenById != currentUserId) return false;
+      if (hideCompleted && task.completed) return false;
+
       return true;
     }).toList();
   }
 
   int? groupIdForTask(int taskId) {
     for (final entry in tasksByGroup.entries) {
-      final gid = entry.key;
-      final list = entry.value;
-      if (list.any((t) => int.tryParse(t.id) == taskId)) return gid;
+      if (entry.value.any((task) => int.tryParse(task.id) == taskId)) {
+        return entry.key;
+      }
     }
+
     return null;
   }
 
-  // ========= API Calls =========
-
-  Future<void> loadTasks(int groupId) async {
-    loadingTasks = true;
-    error = null;
-    notifyListeners();
-
-    try {
-      tasks = await _taskApi.getTasks(groupId);
-
-      // ✅ نخزن نسخة ضمن tasksByGroup لتفيد شاشة MyTasks
-      tasksByGroup[groupId] = tasks;
-    } catch (e) {
-      error = e.toString();
-    } finally {
-      loadingTasks = false;
-      notifyListeners();
-    }
+  FamilyTask _findTask(int groupId, int taskId) {
+    return (_tasksByGroup[groupId] ?? const <FamilyTask>[]).firstWhere(
+      (task) => int.tryParse(task.id) == taskId,
+    );
   }
 
-  // ✅ جديد: تحميل كل التاسكس من كل الغروبات
-  Future<void> loadAllTasksFromGroups(List<int> groupIds) async {
-    loadingTasks = true;
-    error = null;
+  void removeGroupTasks(int groupId) {
+    if (_disposed || !_auth.isLoggedIn) return;
+
+    // Invalidate pending operations to prevent cache restoration.
+    _operationId++;
+
+    _tasksByGroup.remove(groupId);
+
+    if (_activeGroupId == groupId) {
+      _activeGroupId = null;
+    }
+
+    _loadingTasks = false;
+    _error = null;
+
+    notifyListeners();
+  }
+
+  // ========= Operation lifecycle =========
+
+  Future<void> _runOperation(
+    Future<void> Function(int generation, int operation) action, {
+    required Set<int> groups,
+  }) async {
+    await _runOperationWithResult(action, groups: groups);
+  }
+
+  Future<TaskOperationResult> _runOperationWithResult(
+    Future<void> Function(int generation, int operation) action, {
+    required Set<int> groups,
+  }) async {
+    final generation = _auth.sessionGeneration;
+
+    if (!_isCurrentSession(generation) || !groups.every(_hasGroupAccess)) {
+      return TaskOperationResult.cancelled;
+    }
+
+    if (_loadingTasks) {
+      return TaskOperationResult.busy;
+    }
+
+    final operation = ++_operationId;
+    _operationGroups = Set<int>.of(groups);
+
+    _loadingTasks = true;
+    _error = null;
+
     notifyListeners();
 
     try {
-      tasksByGroup.clear();
-      for (final gid in groupIds) {
-        final list = await _taskApi.getTasks(gid);
-        tasksByGroup[gid] = list;
+      if (!_isCurrentOperation(generation, operation)) {
+        return TaskOperationResult.cancelled;
       }
-    } catch (e) {
-      error = e.toString();
+
+      await action(generation, operation);
+
+      if (!_isCurrentOperation(generation, operation)) {
+        return TaskOperationResult.cancelled;
+      }
+
+      return TaskOperationResult.success;
+    } catch (exception) {
+      if (!_isCurrentOperation(generation, operation)) {
+        return TaskOperationResult.cancelled;
+      }
+
+      _error = exception.toString();
+
+      return TaskOperationResult.failed;
     } finally {
-      loadingTasks = false;
-      notifyListeners();
+      if (_isCurrentSession(generation) && _operationId == operation) {
+        _operationGroups = {};
+        _loadingTasks = false;
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> addTask({
+  Future<void> _reloadGroup(int groupId, int generation, int operation) async {
+    if (!_isCurrentOperation(generation, operation)) {
+      return;
+    }
+
+    final result = await _taskApi.getTasks(groupId);
+
+    if (!_isCurrentOperation(generation, operation)) {
+      return;
+    }
+
+    _tasksByGroup[groupId] = List<FamilyTask>.unmodifiable(result);
+
+    _activeGroupId = groupId;
+  }
+
+  // ========= Load tasks =========
+
+  Future<void> loadTasks(int groupId) {
+    return _runOperation((generation, operation) async {
+      await _reloadGroup(groupId, generation, operation);
+    }, groups: {groupId});
+  }
+
+  Future<void> loadAllTasksFromGroups(List<int> groupIds) {
+    final requestedGroups = groupIds.toSet().toList();
+    // Reject mixed authorized and unauthorized requests as a whole.
+    if (!requestedGroups.every(_hasGroupAccess)) return Future<void>.value();
+
+    return _runOperation((generation, operation) async {
+      final results = <int, List<FamilyTask>>{};
+
+      for (final groupId in requestedGroups) {
+        if (!_isCurrentOperation(generation, operation)) {
+          return;
+        }
+
+        final result = await _taskApi.getTasks(groupId);
+
+        if (!_isCurrentOperation(generation, operation)) {
+          return;
+        }
+
+        results[groupId] = List<FamilyTask>.unmodifiable(result);
+      }
+
+      if (!_isCurrentOperation(generation, operation)) {
+        return;
+      }
+
+      // Publish the complete result only after all requests succeed.
+      _tasksByGroup
+        ..clear()
+        ..addAll(results);
+
+      if (!_tasksByGroup.containsKey(_activeGroupId)) {
+        _activeGroupId = null;
+      }
+    }, groups: requestedGroups.toSet());
+  }
+
+  // ========= Create task =========
+
+  Future<TaskOperationResult> addTask({
     required int groupId,
     required String title,
     DateTime? dueDate,
   }) async {
-    error = null;
-    notifyListeners();
+    final trimmedTitle = title.trim();
 
-    try {
+    if (trimmedTitle.isEmpty) {
+      return TaskOperationResult.failed;
+    }
+
+    return _runOperationWithResult((generation, operation) async {
       await _taskApi.createTask(
         groupId: groupId,
-        title: title,
+        title: trimmedTitle,
         dueDate: dueDate,
       );
-      await loadTasks(groupId);
-    } catch (e) {
-      error = e.toString();
-      notifyListeners();
-    }
-  }
 
-  Future<void> toggleTake(
-      int taskId, {
-        required int groupId,
-        required String currentUserId,
-      }) async {
-    error = null;
-    notifyListeners();
-
-    try {
-      // ⚠️ يعتمد على tasks الحالية (شاشة الغروب)
-      final t = tasks.firstWhere((x) => int.parse(x.id) == taskId);
-
-      if (t.takenById == null) {
-        await _taskApi.takeTask(groupId: groupId, taskId: taskId);
-      } else if (t.takenById == currentUserId) {
-        await _taskApi.releaseTask(groupId: groupId, taskId: taskId);
+      if (!_isCurrentOperation(generation, operation)) {
+        return;
       }
 
-      await loadTasks(groupId);
-    } catch (e) {
-      error = e.toString();
-      notifyListeners();
-    }
+      await _reloadGroup(groupId, generation, operation);
+    }, groups: {groupId});
   }
 
-  // ✅ جديد: ToggleTake من شاشة MyTasks (بدون groupId)
+  // ========= Take / Release =========
+
+  Future<void> toggleTake(
+    int taskId, {
+    required int groupId,
+    required String currentUserId,
+  }) {
+    if (_auth.userId != currentUserId) {
+      return Future<void>.value();
+    }
+
+    return _runOperation((generation, operation) async {
+      final task = _findTask(groupId, taskId);
+
+      if (task.takenById == null) {
+        await _taskApi.takeTask(groupId: groupId, taskId: taskId);
+      } else if (task.takenById == currentUserId) {
+        await _taskApi.releaseTask(groupId: groupId, taskId: taskId);
+      } else {
+        return;
+      }
+
+      await _reloadGroup(groupId, generation, operation);
+    }, groups: {groupId});
+  }
+
   Future<void> toggleTakeGlobal(
-      int taskId, {
-        required String currentUserId,
-      }) async {
-    final gid = groupIdForTask(taskId);
-    if (gid == null) {
-      error = 'Group not found for task $taskId';
-      notifyListeners();
+    int taskId, {
+    required String currentUserId,
+  }) async {
+    final groupId = groupIdForTask(taskId);
+
+    if (groupId == null) {
+      _reportMissingGroup(taskId);
       return;
     }
 
-    // لازم نحمّل tasks تبع هالغروب لأن toggleTake يعتمد على tasks
-    await loadTasks(gid);
-    await toggleTake(taskId, groupId: gid, currentUserId: currentUserId);
+    await toggleTake(taskId, groupId: groupId, currentUserId: currentUserId);
   }
 
-  Future<void> toggleDone(
-      int taskId, {
-        required int groupId,
-      }) async {
-    error = null;
-    notifyListeners();
+  // ========= Done / Undo =========
 
-    try {
-      // ⚠️ يعتمد على tasks الحالية (شاشة الغروب)
-      final t = tasks.firstWhere((x) => int.parse(x.id) == taskId);
+  Future<void> toggleDone(int taskId, {required int groupId}) {
+    return _runOperation((generation, operation) async {
+      final task = _findTask(groupId, taskId);
 
-      if (t.completed) {
+      if (task.completed) {
         await _taskApi.undoDone(groupId: groupId, taskId: taskId);
       } else {
         await _taskApi.markDone(groupId: groupId, taskId: taskId);
       }
 
-      await loadTasks(groupId);
-    } catch (e) {
-      error = e.toString();
-      notifyListeners();
-    }
+      await _reloadGroup(groupId, generation, operation);
+    }, groups: {groupId});
   }
 
-  // ✅ جديد: ToggleDone من شاشة MyTasks
   Future<void> toggleDoneGlobal(int taskId) async {
-    final gid = groupIdForTask(taskId);
-    if (gid == null) {
-      error = 'Group not found for task $taskId';
-      notifyListeners();
+    final groupId = groupIdForTask(taskId);
+
+    if (groupId == null) {
+      _reportMissingGroup(taskId);
       return;
     }
 
-    await loadTasks(gid);
-    await toggleDone(taskId, groupId: gid);
+    await toggleDone(taskId, groupId: groupId);
   }
 
-  Future<void> deleteTask(
-      int taskId, {
-        required int groupId,
-      }) async {
-    error = null;
-    notifyListeners();
+  // ========= Delete task =========
 
-    try {
+  Future<void> deleteTask(int taskId, {required int groupId}) {
+    return _runOperation((generation, operation) async {
       await _taskApi.deleteTask(groupId: groupId, taskId: taskId);
-      await loadTasks(groupId);
-    } catch (e) {
-      error = e.toString();
-      notifyListeners();
-    }
+
+      await _reloadGroup(groupId, generation, operation);
+    }, groups: {groupId});
   }
 
-  // ✅ جديد: Delete من شاشة MyTasks
   Future<void> deleteTaskGlobal(int taskId) async {
-    final gid = groupIdForTask(taskId);
-    if (gid == null) {
-      error = 'Group not found for task $taskId';
-      notifyListeners();
+    final groupId = groupIdForTask(taskId);
+
+    if (groupId == null) {
+      _reportMissingGroup(taskId);
       return;
     }
-    await deleteTask(taskId, groupId: gid);
+
+    await deleteTask(taskId, groupId: groupId);
+  }
+
+  void _reportMissingGroup(int taskId) {
+    if (_disposed || !_auth.isLoggedIn || _loadingTasks) {
+      return;
+    }
+
+    _error = 'Group not found for task $taskId';
+
+    notifyListeners();
   }
 }
