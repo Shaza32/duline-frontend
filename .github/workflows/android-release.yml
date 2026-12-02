@@ -1,0 +1,122 @@
+
+name: Duline Android Release Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Verify Flutter environment
+        run: flutter --version
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze Flutter code
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run Flutter tests
+        run: flutter test
+
+      - name: Prepare Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+
+          : "${ANDROID_KEYSTORE_BASE64:?Missing keystore}"
+          : "${ANDROID_KEY_ALIAS:?Missing key alias}"
+          : "${ANDROID_KEY_PASSWORD:?Missing key password}"
+          : "${ANDROID_STORE_PASSWORD:?Missing store password}"
+
+          mkdir -p "$HOME/.duline-secrets"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" \
+            | base64 --decode \
+            > "$HOME/.duline-secrets/duline-upload-2026.jks"
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          directory = Path.home() / ".duline-secrets"
+
+          def escape(value):
+              return "".join("\\u%04x" % int.from_bytes(
+                  char, "big"
+              ) for char in [
+                  value.encode("utf-16-be")[i:i+2]
+                  for i in range(
+                      0, len(value.encode("utf-16-be")), 2
+                  )
+              ])
+
+          properties = {
+              "storePassword": os.environ["ANDROID_STORE_PASSWORD"],
+              "keyPassword": os.environ["ANDROID_KEY_PASSWORD"],
+              "keyAlias": os.environ["ANDROID_KEY_ALIAS"],
+              "storeFile": str(directory / "duline-upload-2026.jks"),
+          }
+
+          (directory / "android-signing.properties").write_text(
+              "".join(
+                  f"{key}={escape(value)}\n"
+                  for key, value in properties.items()
+              ),
+              encoding="ascii",
+          )
+          PY
+
+          chmod 600 "$HOME/.duline-secrets/"*
+
+      - name: Build signed Android App Bundle
+        run: flutter build appbundle --release
+
+      - name: Verify signed App Bundle
+        run: |
+          jarsigner -verify \
+            build/app/outputs/bundle/release/app-release.aab
+
+      - name: Remove temporary signing files
+        if: always()
+        run: |
+          rm -f "$HOME/.duline-secrets/duline-upload-2026.jks"
+          rm -f "$HOME/.duline-secrets/android-signing.properties"
+
+      - name: Upload signed AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: duline-signed-release
+          path: build/app/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 7
