@@ -1,3 +1,4 @@
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -6,7 +7,6 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'firebase_options.dart';
 import 'localization/app_strings.dart';
 
-import 'screens/splash_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/auth/register_screen.dart';
 import 'screens/main_shell.dart';
@@ -23,7 +23,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Initialize Firebase.
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
 
   // Initialize application authentication state.
   final auth = AuthState();
@@ -37,7 +39,7 @@ Future<void> main() async {
   // Synchronize backend logout with Firebase logout.
   auth.configureFirebaseSignOut(firebaseAuthService.signOut);
 
-  // Restore the backend session after Firebase cleanup.
+  // Restore the backend session before rendering Flutter.
   await auth.autoLogin();
 
   runApp(
@@ -55,11 +57,15 @@ Future<void> main() async {
         ),
 
         // Provide the shared Firebase authentication service.
-        Provider<FirebaseAuthService>.value(value: firebaseAuthService),
+        Provider<FirebaseAuthService>.value(
+          value: firebaseAuthService,
+        ),
 
         // Provide session-aware task state.
         ChangeNotifierProvider<TaskState>(
-          create: (context) => TaskState(apiClient: context.read<ApiClient>()),
+          create: (context) => TaskState(
+            apiClient: context.read<ApiClient>(),
+          ),
         ),
       ],
       child: const FamilyApp(),
@@ -92,11 +98,18 @@ class FamilyApp extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           title: 'DULINE',
 
-          theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal),
+          theme: ThemeData(
+            useMaterial3: true,
+            colorSchemeSeed: Colors.teal,
+          ),
 
           locale: locale,
 
-          supportedLocales: const [Locale('en'), Locale('de'), Locale('ar')],
+          supportedLocales: const [
+            Locale('en'),
+            Locale('de'),
+            Locale('ar'),
+          ],
 
           localizationsDelegates: const [
             GlobalMaterialLocalizations.delegate,
@@ -107,7 +120,15 @@ class FamilyApp extends StatelessWidget {
           initialRoute: '/',
 
           routes: {
-            '/': (_) => const SplashScreen(),
+            // Navigate directly after native splash.
+            '/': (context) {
+              final auth = context.read<AuthState>();
+
+              return auth.isLoggedIn
+                  ? const MainShell()
+                  : const LoginScreen();
+            },
+
             '/login': (_) => const LoginScreen(),
             '/register': (_) => const RegisterScreen(),
             '/setup': (_) => const MainShell(),

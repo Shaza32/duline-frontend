@@ -1,7 +1,7 @@
 name: planning_app
 description: "A new Flutter project."
 publish_to: 'none'
-version: 1.0.1+16
+version: 1.0.2+18
 
 environment:
   sdk: ^3.10.1
@@ -36,6 +36,7 @@ dev_dependencies:
   flutter_lints: ^6.0.0
   integration_test:
     sdk: flutter
+  flutter_launcher_icons: 0.14.4
 
 flutter:
   uses-material-design: true

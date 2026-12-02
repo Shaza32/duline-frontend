@@ -17,7 +17,9 @@ android {
     ndkVersion = flutter.ndkVersion
 
     val keystoreProperties = Properties()
-    val keystorePropertiesFile = rootProject.file("key.properties")
+    val keystorePropertiesFile = rootProject.file(
+        System.getProperty("user.home") + "/.duline-secrets/android-signing.properties"
+    )
     if (keystorePropertiesFile.exists()) {
         keystoreProperties.load(FileInputStream(keystorePropertiesFile))
     }
