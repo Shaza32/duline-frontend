@@ -18,7 +18,6 @@ import '../../lib/services/api_client.dart';
 import '../../lib/state/auth_state.dart';
 import '../../lib/state/global_state.dart';
 import '../../lib/state/task_state.dart';
-import '../../lib/widgets/group_progress_card.dart';
 
 void main() {
   late AuthState auth;
