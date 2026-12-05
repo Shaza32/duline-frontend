@@ -10,9 +10,10 @@ import 'notification_session_store.dart';
 
 class _RegistrationNeedsRefresh implements Exception {
   final NotificationRegistrationUnauthorized challenge;
+  final Future<bool> Function() canRefresh;
   final Future<void> Function() retry;
 
-  _RegistrationNeedsRefresh(this.challenge, this.retry);
+  _RegistrationNeedsRefresh(this.challenge, this.canRefresh, this.retry);
 }
 
 class NotificationRegistrationService {
@@ -27,7 +28,7 @@ class NotificationRegistrationService {
   Future<bool>? _tokenDeletion;
   bool _tokenNeedsRetirement = false;
   bool _removeLegacySessionAfterDeletion = false;
-  int? _conflictRecoveryGeneration;
+  String? _conflictRecoveryInstallation;
   int _lastRegistrationRequest = 0;
 
   NotificationRegistrationService({
@@ -83,6 +84,19 @@ class NotificationRegistrationService {
     return true;
   }
 
+  Future<bool> _canRegister(NotificationSession session) async {
+    if (!_isCurrentSession(session.userId, session.generation)) return false;
+    return await store.canRegister(session) &&
+        _isCurrentSession(session.userId, session.generation);
+  }
+
+  Future<bool> _prepareEnabledToken(NotificationSession session) async {
+    return await _canRegister(session) &&
+        _isCurrentSession(session.userId, session.generation) &&
+        await _prepareToken() &&
+        await _canRegister(session);
+  }
+
   Future<void> _registerWithAuthRecovery(
     Future<void> Function() attempt,
   ) async {
@@ -91,6 +105,7 @@ class NotificationRegistrationService {
     } on _RegistrationNeedsRefresh catch (pending) {
       // Refresh can persist authentication or log out. Both may wait for
       // notification cleanup, so release the registration queue first.
+      if (!await pending.canRefresh()) return;
       if (!await pending.challenge.refresh()) throw pending.challenge;
 
       try {
@@ -106,6 +121,10 @@ class NotificationRegistrationService {
     String token,
     String language,
   ) async {
+    if (!await _canRegister(session) ||
+        !_isCurrentSession(session.userId, session.generation)) {
+      return;
+    }
     final request = ++_lastRegistrationRequest;
     try {
       await api.register(
@@ -115,39 +134,36 @@ class NotificationRegistrationService {
         language: language,
       );
     } on NotificationRegistrationUnauthorized catch (challenge) {
-      throw _RegistrationNeedsRefresh(challenge, () async {
-        if (request != _lastRegistrationRequest ||
-            !_isCurrentSession(session.userId, session.generation)) {
-          return;
-        }
+      throw _RegistrationNeedsRefresh(
+        challenge,
+        () async =>
+            request == _lastRegistrationRequest && await _canRegister(session),
+        () async {
+          if (request != _lastRegistrationRequest ||
+              !_isCurrentSession(session.userId, session.generation)) {
+            return;
+          }
 
-        final current = await store.restore(
-          userId: session.userId,
-          generation: session.generation,
-        );
-        if (current?.installationId != session.installationId ||
-            !_isCurrentSession(session.userId, session.generation)) {
-          return;
-        }
+          if (!await _canRegister(session) ||
+              !await tokens.hasPermission().timeout(tokenOperationTimeout) ||
+              !_isCurrentSession(session.userId, session.generation)) {
+            return;
+          }
+          if (!await _prepareEnabledToken(session) ||
+              !_isCurrentSession(session.userId, session.generation)) {
+            return;
+          }
+          final currentToken = await tokens.getToken().timeout(
+            tokenOperationTimeout,
+          );
+          if (currentToken != token ||
+              !_isCurrentSession(session.userId, session.generation)) {
+            return;
+          }
 
-        if (!await tokens.hasPermission().timeout(tokenOperationTimeout) ||
-            !_isCurrentSession(session.userId, session.generation)) {
-          return;
-        }
-        if (!await _prepareToken() ||
-            !_isCurrentSession(session.userId, session.generation)) {
-          return;
-        }
-        final currentToken = await tokens.getToken().timeout(
-          tokenOperationTimeout,
-        );
-        if (currentToken != token ||
-            !_isCurrentSession(session.userId, session.generation)) {
-          return;
-        }
-
-        await _registerToken(session, token, language);
-      });
+          await _registerToken(session, token, language);
+        },
+      );
     }
   }
 
@@ -160,14 +176,17 @@ class NotificationRegistrationService {
       await _sendRegistration(session, token, language);
     } on NotificationRegistrationConflict {
       // The API rejects a token owned by another installation. Rotate once
-      // per session, including after a crash interrupted previous cleanup.
+      // per installation, including after a crash interrupted previous cleanup.
       if (!_isCurrentSession(session.userId, session.generation) ||
-          _conflictRecoveryGeneration == session.generation) {
+          _conflictRecoveryInstallation == session.installationId) {
         rethrow;
       }
-      _conflictRecoveryGeneration = session.generation;
-      if (!await _retireToken() ||
+      if (!await _canRegister(session) ||
           !_isCurrentSession(session.userId, session.generation)) {
+        return;
+      }
+      _conflictRecoveryInstallation = session.installationId;
+      if (!await _retireToken() || !await _canRegister(session)) {
         return;
       }
       await tokens.enableAutoInit().timeout(tokenOperationTimeout);
@@ -186,6 +205,40 @@ class NotificationRegistrationService {
 
   bool _isCurrentSession(String userId, int generation) {
     return auth.isCurrentSession(generation) && auth.userId == userId;
+  }
+
+  Future<bool> _pushEnabled(String userId, int generation) async {
+    if (!_isCurrentSession(userId, generation)) return false;
+    final preferences = await store.readPreferences(userId);
+    return preferences.pushEnabled && _isCurrentSession(userId, generation);
+  }
+
+  Future<void> unregisterDisabledSession() {
+    final userId = auth.userId;
+    final generation = auth.sessionGeneration;
+    if (!isSupportedPlatform ||
+        userId == null ||
+        !_isCurrentSession(userId, generation)) {
+      return Future<void>.value();
+    }
+
+    return _serialize(() async {
+      if (!_isCurrentSession(userId, generation)) return;
+      final session = await store.restore(
+        userId: userId,
+        generation: generation,
+      );
+      if (session == null) return;
+
+      final preferences = await store.readPreferences(userId);
+      if (preferences.pushEnabled || !_isCurrentSession(userId, generation)) {
+        return;
+      }
+
+      // Local policy has already committed. This raw request is best effort
+      // and never refreshes JWT or waits for logout from inside this queue.
+      await api.unregister(installationId: session.installationId);
+    });
   }
 
   bool get isSupportedPlatform =>
@@ -209,7 +262,7 @@ class NotificationRegistrationService {
     }
 
     return _registerWithAuthRecovery(() async {
-      if (!_isCurrentSession(userId, generation)) {
+      if (!await _pushEnabled(userId, generation)) {
         return;
       }
 
@@ -230,7 +283,8 @@ class NotificationRegistrationService {
         return;
       }
 
-      if (!await _prepareToken() || !_isCurrentSession(userId, generation)) {
+      if (!await _prepareEnabledToken(session) ||
+          !_isCurrentSession(userId, generation)) {
         return;
       }
 
@@ -269,7 +323,7 @@ class NotificationRegistrationService {
     }
 
     return _registerWithAuthRecovery(() async {
-      if (!_isCurrentSession(userId, generation)) {
+      if (!await _pushEnabled(userId, generation)) {
         return;
       }
 
@@ -290,7 +344,8 @@ class NotificationRegistrationService {
         return;
       }
 
-      if (!await _prepareToken() || !_isCurrentSession(userId, generation)) {
+      if (!await _prepareEnabledToken(session) ||
+          !_isCurrentSession(userId, generation)) {
         return;
       }
 

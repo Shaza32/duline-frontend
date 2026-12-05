@@ -15,6 +15,7 @@ import 'package:planning_app/services/notifications/fcm_token_service.dart';
 import 'package:planning_app/services/notifications/notification_api.dart';
 import 'package:planning_app/services/notifications/notification_session.dart';
 import 'package:planning_app/services/notifications/notification_session_store.dart';
+import 'package:planning_app/services/notifications/notification_preferences.dart';
 import 'package:planning_app/services/notifications/notification_registration_service.dart';
 
 class FakeTokens extends Fake implements FcmTokenService {
@@ -123,6 +124,19 @@ class _ConflictingRegistration extends FakeNotificationApi {
 }
 
 class FakeSessionStore extends Fake implements NotificationSessionStore {
+  NotificationPreferences preferences =
+      const NotificationPreferences.defaults();
+
+  @override
+  Future<NotificationPreferences> readPreferences(String userId) async =>
+      preferences;
+
+  @override
+  Future<bool> canRegister(NotificationSession session) async =>
+      preferences.pushEnabled &&
+      current?.userId == session.userId &&
+      current?.installationId == session.installationId;
+
   NotificationSession? current;
 
   @override
@@ -742,6 +756,199 @@ void main() {
       expect(refreshCalls, 1);
       expect(tokens.deletionAttempts, 1);
       expect(auth.isLoggedIn, isTrue);
+    },
+  );
+
+  test(
+    'offline unregister keeps local settings off and re-enable uses JWT recovery',
+    () async {
+      final paths = <String>[];
+      final requests = <http.Request>[];
+      useHttpApi((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/api/devices/unregister') {
+          throw http.ClientException('Offline');
+        }
+        if (request.url.path == '/api/auth/refresh') {
+          return http.Response('{"accessToken":"new-access"}', 200);
+        }
+        requests.add(request);
+        final renewed = request.headers['authorization'] == 'Bearer new-access';
+        return http.Response('', renewed ? 204 : 401);
+      });
+
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      await service.registerCurrentSession(language: 'en');
+      await service.updateToken(token: tokens.token!, language: 'en');
+      expect(paths, isEmpty);
+      await expectLater(
+        service.unregisterDisabledSession(),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(store.preferences.pushEnabled, isFalse);
+      expect(paths, ['/api/devices/unregister']);
+
+      store.preferences = const NotificationPreferences.defaults();
+      await service.registerCurrentSession(language: 'en');
+      expect(paths, [
+        '/api/devices/unregister',
+        '/api/devices/register',
+        '/api/auth/refresh',
+        '/api/devices/register',
+      ]);
+      expect(requests.last.body, requests.first.body);
+      expect(tokens.deletionAttempts, 0);
+    },
+  );
+
+  test(
+    'disabling during JWT renewal blocks the retry while unregister can proceed',
+    () async {
+      final refreshStarted = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final paths = <String>[];
+      useHttpApi((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/api/auth/refresh') {
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        return http.Response(
+          '',
+          request.url.path == '/api/devices/unregister' ? 204 : 401,
+        );
+      });
+
+      final registering = service.registerCurrentSession(language: 'en');
+      await refreshStarted.future;
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      await service.unregisterDisabledSession().timeout(
+        const Duration(seconds: 2),
+      );
+      refreshResponse.complete(
+        http.Response('{"accessToken":"new-access"}', 200),
+      );
+      await registering;
+
+      expect(paths, [
+        '/api/devices/register',
+        '/api/auth/refresh',
+        '/api/devices/unregister',
+      ]);
+      expect(auth.isLoggedIn, isTrue);
+    },
+  );
+
+  test(
+    'an opt-out before the registration 401 is handled prevents JWT renewal',
+    () async {
+      final requestStarted = Completer<void>();
+      final response = Completer<http.Response>();
+      final paths = <String>[];
+      useHttpApi((request) async {
+        paths.add(request.url.path);
+        requestStarted.complete();
+        return response.future;
+      });
+
+      final registering = service.registerCurrentSession(language: 'en');
+      await requestStarted.future;
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      response.complete(http.Response('', 401));
+      await registering;
+      expect(paths, ['/api/devices/register']);
+      expect(auth.isLoggedIn, isTrue);
+    },
+  );
+
+  test(
+    're-enabling waits for an in-flight unregister before registering the device',
+    () async {
+      final unregisterStarted = Completer<void>();
+      final response = Completer<http.Response>();
+      final paths = <String>[];
+      final installations = <String>[];
+      final oldInstallation = store.current!.installationId;
+      useHttpApi((request) async {
+        paths.add(request.url.path);
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        installations.add(body['installationId'] as String);
+        if (request.url.path == '/api/devices/unregister') {
+          unregisterStarted.complete();
+          return response.future;
+        }
+        return http.Response('', 204);
+      });
+
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      final unregistering = service.unregisterDisabledSession();
+      await unregisterStarted.future;
+      final replacement = NotificationSession.create(
+        userId: '100',
+        generation: auth.sessionGeneration,
+      );
+      store.current = replacement;
+      store.preferences = const NotificationPreferences.defaults();
+      final registering = service.registerCurrentSession(language: 'en');
+      await pumpEventQueue();
+      expect(paths, ['/api/devices/unregister']);
+
+      response.complete(http.Response('', 204));
+      await Future.wait([unregistering, registering]);
+      expect(paths, ['/api/devices/unregister', '/api/devices/register']);
+      expect(installations, [oldInstallation, replacement.installationId]);
+    },
+  );
+
+  test(
+    'an old installation cannot retry JWT registration after re-enable',
+    () async {
+      final refreshStarted = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final registrations = <String>[];
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        registrations.add(body['installationId'] as String);
+        return http.Response('', registrations.length == 1 ? 401 : 204);
+      });
+
+      final oldId = store.current!.installationId;
+      final original = service.registerCurrentSession(language: 'en');
+      await refreshStarted.future;
+      final replacement = NotificationSession.create(
+        userId: '100',
+        generation: auth.sessionGeneration,
+      );
+      store.current = replacement;
+      refreshResponse.complete(
+        http.Response('{"accessToken":"new-access"}', 200),
+      );
+      await original;
+      await service.registerCurrentSession(language: 'en');
+
+      expect(registrations, [oldId, replacement.installationId]);
+    },
+  );
+
+  test(
+    'opting out while checking permission prevents FCM provisioning',
+    () async {
+      final permissionStarted = Completer<void>();
+      final permission = Completer<bool>();
+      tokens.onPermissionCheck = permissionStarted.complete;
+      tokens.permissionGate = permission;
+      final registering = service.registerCurrentSession(language: 'en');
+      await permissionStarted.future;
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      permission.complete(true);
+      await registering;
+
+      expect(tokens.autoInit, isFalse);
+      expect(api.registrations, isEmpty);
     },
   );
 

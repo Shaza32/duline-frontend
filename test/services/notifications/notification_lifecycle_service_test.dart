@@ -11,6 +11,49 @@ import 'package:planning_app/state/global_state.dart';
 import 'package:planning_app/services/notifications/fcm_token_service.dart';
 import 'package:planning_app/services/notifications/notification_registration_service.dart';
 import 'package:planning_app/services/notifications/notification_lifecycle_service.dart';
+import 'package:planning_app/services/notifications/notification_preferences.dart';
+import 'package:planning_app/services/notifications/notification_session_store.dart';
+import 'package:planning_app/services/notifications/notification_session.dart';
+import 'package:planning_app/services/notifications/local_notification_service.dart';
+
+class FakeLifecycleStore extends Fake implements NotificationSessionStore {
+  NotificationPreferences preferences =
+      const NotificationPreferences.defaults();
+
+  Completer<void>? restoreGate;
+  final restoreStarted = Completer<void>();
+
+  @override
+  Future<NotificationSession?> restore({
+    required String userId,
+    required int generation,
+  }) async {
+    if (!restoreStarted.isCompleted) restoreStarted.complete();
+    await restoreGate?.future;
+    return NotificationSession(
+      userId: userId,
+      installationId: 'installation-$generation',
+      generation: generation,
+    );
+  }
+
+  @override
+  Future<NotificationPreferences> readPreferences(String userId) async =>
+      preferences;
+}
+
+class FakeLifecycleLocalNotifications extends Fake
+    implements LocalNotificationService {
+  final canceled = <(String, String)>[];
+
+  @override
+  Future<void> cancelDisabledNotifications({
+    required String userId,
+    required String installationId,
+  }) async {
+    canceled.add((userId, installationId));
+  }
+}
 
 class FakeLifecycleAuth extends ChangeNotifier implements AuthState {
   String? _user;
@@ -82,6 +125,12 @@ class FakeLifecycleRegistration extends Fake
   final List<String> registrations = [];
 
   bool shouldFail = false;
+  int unregisterCalls = 0;
+
+  @override
+  Future<void> unregisterDisabledSession() async {
+    unregisterCalls++;
+  }
 
   Completer<void>? registrationGate;
 
@@ -109,6 +158,8 @@ void main() {
   late FakeLifecycleTokens tokens;
   late FakeLifecycleRegistration registration;
   late NotificationLifecycleService lifecycle;
+  late FakeLifecycleStore store;
+  late FakeLifecycleLocalNotifications localNotifications;
 
   Future<void> settle() async {
     await Future<void>.delayed(Duration.zero);
@@ -122,12 +173,16 @@ void main() {
     global = GlobalState();
     tokens = FakeLifecycleTokens();
     registration = FakeLifecycleRegistration();
+    store = FakeLifecycleStore();
+    localNotifications = FakeLifecycleLocalNotifications();
 
     lifecycle = NotificationLifecycleService(
       auth: auth,
       global: global,
       tokens: tokens,
       registration: registration,
+      store: store,
+      localNotifications: localNotifications,
     );
   });
 
@@ -141,6 +196,68 @@ void main() {
 
     debugDefaultTargetPlatformOverride = null;
   });
+
+  test(
+    'master off skips the Android permission prompt and unregisters',
+    () async {
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      tokens.permitted = false;
+      lifecycle.start();
+      auth.login('100');
+      await settle();
+
+      expect(registration.unregisterCalls, 1);
+      expect(tokens.permissionRequests, 0);
+      expect(registration.registrations, isEmpty);
+
+      store.preferences = const NotificationPreferences.defaults();
+      await lifecycle.masterPreferenceChanged(true);
+      await settle();
+
+      expect(tokens.permissionRequests, 1);
+      expect(registration.registrations, ['en']);
+    },
+  );
+
+  test(
+    'opt-out cancels the scoped tray notifications while network sync is blocked',
+    () async {
+      final registrationGate = Completer<void>();
+      registration.registrationGate = registrationGate;
+      lifecycle.start();
+      auth.login('100');
+      await settle();
+      expect(registration.registrations, ['en']);
+
+      store.preferences = NotificationPreferences.fromRow({'master': 0});
+      await lifecycle.masterPreferenceChanged(false);
+
+      expect(localNotifications.canceled, [
+        ('100', 'installation-${auth.sessionGeneration}'),
+      ]);
+      expect(registration.unregisterCalls, 0);
+      registrationGate.complete();
+      await settle();
+      expect(registration.unregisterCalls, 1);
+    },
+  );
+
+  test(
+    'same-account re-login invalidates cancellation awaiting the old installation',
+    () async {
+      auth.login('100');
+      final gate = Completer<void>();
+      store.restoreGate = gate;
+      final pending = lifecycle.masterPreferenceChanged(false);
+      await store.restoreStarted.future;
+
+      auth.login('100');
+      gate.complete();
+      await pending;
+
+      expect(localNotifications.canceled, isEmpty);
+    },
+  );
 
   test('does not register an anonymous session', () async {
     lifecycle.start();

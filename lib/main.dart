@@ -136,6 +136,8 @@ Future<void> main() async {
               global: globalState,
               tokens: notificationTokens,
               registration: notificationRegistration,
+              store: notificationStore,
+              localNotifications: localNotifications,
             );
 
             WidgetsBinding.instance.addPostFrameCallback((_) {

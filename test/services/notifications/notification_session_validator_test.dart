@@ -4,9 +4,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:planning_app/services/notifications/notification_payload.dart';
 import 'package:planning_app/services/notifications/notification_session.dart';
 import 'package:planning_app/services/notifications/notification_session_store.dart';
+import 'package:planning_app/services/notifications/notification_preferences.dart';
 import 'package:planning_app/services/notifications/notification_session_validator.dart';
 
 class FakeValidatorStore extends Fake implements NotificationSessionStore {
+  NotificationPreferences preferences =
+      const NotificationPreferences.defaults();
+
+  @override
+  Future<NotificationPreferences> readPreferences(String userId) async =>
+      preferences;
+
   NotificationSession? current;
   bool failRead = false;
   Future<void> Function()? beforeRestore;

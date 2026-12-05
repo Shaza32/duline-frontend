@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
@@ -97,6 +98,54 @@ void main() {
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
   });
+
+  test(
+    'passes the message type and recipient to the native authorization gate',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('duline/notification_gate');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'show');
+        expect(call.arguments['type'], 'NEW_TASK');
+        expect(call.arguments['userId'], '100');
+        expect(call.arguments['installationId'], 'installation-100');
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      expect(await service.showAuthorized(payload()), isNull);
+      expect(plugin.showCount, 0);
+    },
+  );
+
+  test(
+    'opt-out invokes only the installation-scoped native cancellation',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('duline/notification_gate');
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls++;
+        expect(call.method, 'cancelDisabled');
+        expect(call.arguments, {
+          'userId': '100',
+          'installationId': 'installation-100',
+        });
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await service.cancelDisabledNotifications(
+        userId: '100',
+        installationId: 'installation-100',
+      );
+
+      expect(calls, 1);
+      expect(plugin.cancelAllCount, 0);
+    },
+  );
 
   test('initializes Android notification service', () async {
     await service.initialize();

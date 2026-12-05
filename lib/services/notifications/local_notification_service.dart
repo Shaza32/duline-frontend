@@ -73,6 +73,7 @@ class LocalNotificationService {
     return channel.invokeMethod<bool>('show', {
       'userId': payload.recipientUserId,
       'installationId': payload.installationId,
+      'type': payload.type,
       'id': notificationId(payload),
       'tag': notificationTag(payload),
       'title': payload.title,
@@ -80,6 +81,19 @@ class LocalNotificationService {
       'channelId': channelId,
       'channelName': channelName,
       'channelDescription': channelDescription,
+    });
+  }
+
+  Future<void> cancelDisabledNotifications({
+    required String userId,
+    required String installationId,
+  }) async {
+    if (!isSupportedPlatform) return;
+
+    const channel = MethodChannel('duline/notification_gate');
+    await channel.invokeMethod<void>('cancelDisabled', {
+      'userId': userId,
+      'installationId': installationId,
     });
   }
 

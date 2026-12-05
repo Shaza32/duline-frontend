@@ -48,7 +48,10 @@ class NotificationSessionValidator {
         installationId: payload.installationId,
       );
 
-      return matches && (activeSessionCheck?.call(payload) ?? true);
+      if (!matches) return false;
+      final preferences = await store.readPreferences(userId);
+      return preferences.allows(payload.type) &&
+          (activeSessionCheck?.call(payload) ?? true);
     } catch (_) {
       // Fail closed when local session validation fails.
       return false;

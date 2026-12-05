@@ -9,6 +9,8 @@ import '../localization/app_strings.dart';
 import '../localization/strings_ext.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_gradients.dart';
+import '../services/notifications/notification_lifecycle_service.dart';
+import 'notification_settings_screen.dart';
 import 'personal_info_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -44,6 +46,25 @@ class ProfileScreen extends StatelessWidget {
     Navigator.of(
       context,
     ).push(MaterialPageRoute(builder: (_) => const PersonalInfoScreen()));
+  }
+
+  void _openNotificationSettings(BuildContext context) {
+    final auth = context.read<AuthState>();
+    final userId = auth.userId;
+    final generation = auth.sessionGeneration;
+    if (userId == null || !auth.isCurrentSession(generation)) return;
+
+    final lifecycle = context.read<NotificationLifecycleService>();
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => NotificationSettingsScreen(
+          userId: userId,
+          generation: generation,
+          onMasterChanged: lifecycle.masterPreferenceChanged,
+        ),
+      ),
+    );
   }
 
   @override
@@ -210,6 +231,18 @@ class ProfileScreen extends StatelessWidget {
                 title: s.languageTitle,
                 subtitle: _langLabel(gs.currentLang, s),
                 onTap: () => _showLanguageDialog(context),
+              ),
+              const Divider(
+                height: 1,
+                indent: 16,
+                endIndent: 16,
+                color: AppColors.border,
+              ),
+              _settingsTile(
+                icon: Icons.notifications_outlined,
+                title: s.notificationSettings.title,
+                subtitle: s.notificationSettings.summary,
+                onTap: () => _openNotificationSettings(context),
               ),
             ]),
 

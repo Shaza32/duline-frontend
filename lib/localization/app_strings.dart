@@ -1,3 +1,5 @@
+import 'notification_settings_strings.dart';
+
 enum AppLang {
   en,
   de,
@@ -39,6 +41,7 @@ class AppStrings {
   final String chooseLanguageTitle;
   final String close;
   final String logout;
+  final NotificationSettingsStrings notificationSettings;
 
   // ===== Auth: common =====
   final String emailAddressLabel;
@@ -225,6 +228,7 @@ class AppStrings {
     required this.chooseLanguageTitle,
     required this.close,
     required this.logout,
+    this.notificationSettings = NotificationSettingsStrings.en,
     required this.sessionExpiredPleaseRelogin,
     required this.nameRequiredSaveFirst,
 
@@ -402,6 +406,7 @@ class AppStrings {
     String? chooseLanguageTitle,
     String? close,
     String? logout,
+    NotificationSettingsStrings? notificationSettings,
     String? emailAddressLabel,
     String? emailRequired,
     String? emailInvalid,
@@ -544,6 +549,7 @@ class AppStrings {
       chooseLanguageTitle: chooseLanguageTitle ?? this.chooseLanguageTitle,
       close: close ?? this.close,
       logout: logout ?? this.logout,
+      notificationSettings: notificationSettings ?? this.notificationSettings,
       emailAddressLabel: emailAddressLabel ?? this.emailAddressLabel,
       emailRequired: emailRequired ?? this.emailRequired,
       emailInvalid: emailInvalid ?? this.emailInvalid,
@@ -857,6 +863,7 @@ const AppStrings _enStrings = AppStrings(
 // German (DE) - partial, fallback to EN
 // ===============================
 final AppStrings _deStrings = _enStrings.copyWith(
+  notificationSettings: NotificationSettingsStrings.de,
   appTitle: 'DULINE',
   appTagline: 'Gemeinsam. Besser organisiert.',
   setupTitle: 'Familien-Setup',
@@ -1029,6 +1036,7 @@ final AppStrings _deStrings = _enStrings.copyWith(
 // Arabic (AR) - partial, fallback to EN
 // ===============================
 final AppStrings _arStrings = _enStrings.copyWith(
+  notificationSettings: NotificationSettingsStrings.ar,
   appTitle: 'DULINE',
   appTagline: 'معاً، بتنظيم أفضل.',
   setupTitle: 'إعداد العائلة',

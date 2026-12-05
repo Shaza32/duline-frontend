@@ -10,6 +10,7 @@ import 'package:planning_app/services/notifications/local_notification_service.d
 import 'package:planning_app/services/notifications/notification_deduplication_store.dart';
 import 'package:planning_app/services/notifications/notification_message_handler.dart';
 import 'package:planning_app/services/notifications/notification_payload.dart';
+import 'package:planning_app/services/notifications/notification_preferences.dart';
 import 'package:planning_app/services/notifications/notification_session_store.dart';
 import 'package:planning_app/services/notifications/notification_session_validator.dart';
 import 'package:planning_app/state/auth_state.dart';
@@ -114,6 +115,243 @@ void main() {
     auth.dispose();
     await databaseFactoryFfi.deleteDatabase(path);
     await directory.delete(recursive: true);
+  });
+
+  Future<NotificationPreferences?> save(
+    NotificationPreference preference,
+    bool value,
+  ) {
+    final generation = auth.sessionGeneration;
+    return foreground.writePreference(
+      userId: '100',
+      preference: preference,
+      enabled: value,
+      isCurrent: () =>
+          auth.isCurrentSession(generation) && auth.userId == '100',
+    );
+  }
+
+  test('notification categories cover the existing payload schema', () {
+    const types = {
+      NotificationPreference.newTasks: {'NEW_TASK'},
+      NotificationPreference.taskChanges: {
+        'TASK_ASSIGNED',
+        'TASK_UPDATED',
+        'TASK_COMPLETED',
+        'TASK_DELETED',
+        'TASK_RELEASED',
+        'TASK_REOPENED',
+      },
+      NotificationPreference.dueSoon: {'DUE_SOON'},
+      NotificationPreference.overdue: {'OVERDUE'},
+    };
+    expect({
+      ...types.values.expand((types) => types),
+      'NEW_MEMBER',
+    }, NotificationPayload.supportedTypes);
+
+    for (final entry in types.entries) {
+      final preferences = NotificationPreferences.fromRow({
+        for (final setting in NotificationPreference.values) setting.column: 1,
+        entry.key.column: 0,
+      });
+      for (final type in NotificationPayload.supportedTypes) {
+        expect(
+          preferences.allows(type),
+          !entry.value.contains(type),
+          reason: type,
+        );
+      }
+    }
+
+    expect(const NotificationPreferences.defaults().allows('UNKNOWN'), isFalse);
+  });
+
+  test(
+    'preserves preferences after reopening the database without sharing them with another account',
+    () async {
+      await save(NotificationPreference.newTasks, false);
+      await save(NotificationPreference.master, false);
+      final db = await databaseFactoryFfi.openDatabase(path);
+      await db.close();
+      foreground = openStore();
+
+      final owner = await foreground.readPreferences('100');
+      final other = await foreground.readPreferences('200');
+      expect(owner.pushEnabled, isFalse);
+      expect(owner.enabled(NotificationPreference.newTasks), isFalse);
+      expect(other.pushEnabled, isTrue);
+      expect(other.allows('NEW_TASK'), isTrue);
+    },
+  );
+
+  test(
+    'version 1 migration preserves the active installation and defaults to enabled',
+    () async {
+      final oldPath = '${directory.path}/v1.db';
+      final old = await databaseFactoryFfi.openDatabase(
+        oldPath,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (db, _) => db.execute(
+            'CREATE TABLE notification_authorization (slot INTEGER PRIMARY KEY, '
+            'user_id TEXT, installation_id TEXT, active INTEGER NOT NULL)',
+          ),
+        ),
+      );
+      await old.insert('notification_authorization', {
+        'slot': 1,
+        'user_id': '100',
+        'installation_id': 'installation-v1',
+        'active': 1,
+      });
+      await old.close();
+      final upgraded = NotificationSessionStore(
+        factory: databaseFactoryFfi,
+        databasePath: oldPath,
+      );
+      try {
+        expect(
+          await upgraded.matches(
+            userId: '100',
+            installationId: 'installation-v1',
+          ),
+          isTrue,
+        );
+        final preferences = await upgraded.readPreferences('100');
+        expect(
+          NotificationPayload.supportedTypes.every(preferences.allows),
+          isTrue,
+        );
+      } finally {
+        await databaseFactoryFfi.deleteDatabase(oldPath);
+      }
+    },
+  );
+
+  test(
+    'both session validation paths suppress delivery after a local opt-out',
+    () async {
+      final id = await installation();
+      final message = NotificationPayload.tryParse(data(id))!;
+      final foregroundValidator = NotificationSessionValidator(
+        store: foreground,
+        activeSessionCheck: (_) => auth.isLoggedIn,
+      );
+      expect(await foregroundValidator.canDisplay(message), isTrue);
+      expect(await validator.canDisplay(message), isTrue);
+
+      await save(NotificationPreference.master, false);
+      expect(await foregroundValidator.canDisplay(message), isFalse);
+      expect(await validator.canDisplay(message), isFalse);
+
+      await save(NotificationPreference.newTasks, false);
+      await save(NotificationPreference.master, true);
+      final replacement = await installation();
+      expect(replacement, isNot(id));
+      expect(await validator.canDisplay(message), isFalse);
+      expect(
+        await validator.canDisplay(
+          NotificationPayload.tryParse(data(replacement))!,
+        ),
+        isFalse,
+      );
+      expect(
+        await validator.canDisplay(
+          NotificationPayload.tryParse({
+            ...data(replacement),
+            'type': 'OVERDUE',
+          })!,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'serializes independent preference writes without losing either category change',
+    () async {
+      final gen = auth.sessionGeneration;
+      final result = await Future.wait([
+        save(NotificationPreference.dueSoon, false),
+        background.writePreference(
+          userId: '100',
+          preference: NotificationPreference.overdue,
+          enabled: false,
+          isCurrent: () => auth.isCurrentSession(gen),
+        ),
+      ]);
+      expect(result, everyElement(isNotNull));
+      final saved = await foreground.readPreferences('100');
+      expect(saved.pushEnabled, isTrue);
+      expect(saved.allows('DUE_SOON'), isFalse);
+      expect(saved.allows('OVERDUE'), isFalse);
+    },
+  );
+
+  test(
+    're-enable atomically replaces registration authorization and retains category settings',
+    () async {
+      final generation = auth.sessionGeneration;
+      final session = (await foreground.restore(
+        userId: '100',
+        generation: generation,
+      ))!;
+      await save(NotificationPreference.dueSoon, false);
+      await save(NotificationPreference.master, false);
+
+      expect(await background.canRegister(session), isFalse);
+      await save(NotificationPreference.master, true);
+      final replacement = (await background.restore(
+        userId: '100',
+        generation: generation,
+      ))!;
+
+      expect(replacement.installationId, isNot(session.installationId));
+      expect(await foreground.canRegister(session), isFalse);
+      expect(await foreground.canRegister(replacement), isTrue);
+      expect(
+        (await foreground.readPreferences('100')).allows('DUE_SOON'),
+        isFalse,
+      );
+      await save(NotificationPreference.master, true);
+      expect(await installation(), replacement.installationId);
+    },
+  );
+
+  test('rolls back a setting if the session changes before commit', () async {
+    await save(NotificationPreference.newTasks, false);
+    var guards = 0;
+    final result = await foreground.writePreference(
+      userId: '100',
+      preference: NotificationPreference.master,
+      enabled: false,
+      isCurrent: () => ++guards <= 2,
+    );
+
+    expect(result, isNull);
+    final persisted = await background.readPreferences('100');
+    expect(persisted.pushEnabled, isTrue);
+    expect(persisted.enabled(NotificationPreference.newTasks), isFalse);
+  });
+
+  test('drops a queued setting write from a superseded session', () async {
+    final db = await databaseFactoryFfi.openDatabase(path);
+    final holding = Completer<void>();
+    final release = Completer<void>();
+    final blocker = db.transaction((_) async {
+      holding.complete();
+      await release.future;
+    }, exclusive: true);
+    await holding.future;
+    final stale = save(NotificationPreference.master, false);
+    final logout = auth.logout();
+    release.complete();
+    await blocker;
+
+    expect(await stale, isNull);
+    await logout;
+    expect((await foreground.readPreferences('100')).pushEnabled, isTrue);
   });
 
   test('an empty authorization database has no matching session', () async {
