@@ -326,6 +326,30 @@ class TaskState extends ChangeNotifier {
     }, groups: {groupId});
   }
 
+  Future<TaskOperationResult> updateTask({
+    required int groupId,
+    required int taskId,
+    required String title,
+    required bool changeDeadline,
+    DateTime? dueDate,
+  }) {
+    final trimmedTitle = title.trim();
+    if (trimmedTitle.isEmpty) return Future.value(TaskOperationResult.failed);
+
+    return _runOperationWithResult((generation, operation) async {
+      await _taskApi.updateTask(
+        groupId: groupId,
+        taskId: taskId,
+        title: trimmedTitle,
+        changeDeadline: changeDeadline,
+        dueDate: dueDate,
+      );
+      if (_isCurrentOperation(generation, operation)) {
+        await _reloadGroup(groupId, generation, operation);
+      }
+    }, groups: {groupId});
+  }
+
   // ========= Take / Release =========
 
   Future<void> toggleTake(
