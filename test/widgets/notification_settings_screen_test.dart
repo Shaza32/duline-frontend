@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,6 +61,7 @@ class _Lifecycle extends Fake implements NotificationLifecycleService {
 }
 
 void main() {
+  final android = TargetPlatformVariant.only(TargetPlatform.android);
   late AuthState auth;
   late GlobalState global;
   late _Store store;
@@ -77,7 +77,6 @@ void main() {
   );
 
   setUp(() async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
     SharedPreferences.setMockInitialValues({});
     auth = AuthState();
     global = GlobalState();
@@ -87,7 +86,6 @@ void main() {
   });
 
   tearDown(() {
-    debugDefaultTargetPlatformOverride = null;
     global.dispose();
     auth.dispose();
   });
@@ -136,6 +134,8 @@ void main() {
       matching: find.byType(Switch),
     );
     await tester.ensureVisible(control);
+    await tester.pumpAndSettle();
+    expect(control.hitTestable(), findsOneWidget);
     await tester.tap(control);
     await tester.pumpAndSettle();
   }
@@ -144,8 +144,20 @@ void main() {
     'profile opens notification settings and separates app choice from Android permission',
     (tester) async {
       await open(tester, profile: true);
-      final entry = find.text('Notifications');
-      await tester.ensureVisible(entry);
+      final entry = find.ancestor(
+        of: find.text('Notifications'),
+        matching: find.byType(ListTile),
+      );
+      await tester.scrollUntilVisible(
+        entry,
+        160,
+        scrollable: find.descendant(
+          of: find.byType(ProfileScreen),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(entry.hitTestable(), findsOneWidget);
       await tester.tap(entry);
       await tester.pumpAndSettle();
 
@@ -159,6 +171,7 @@ void main() {
       expect(find.text('Android notification permission'), findsOneWidget);
       expect(find.textContaining('Android is blocking'), findsOneWidget);
     },
+    variant: android,
   );
 
   testWidgets(
@@ -195,6 +208,7 @@ void main() {
         ('100', NotificationPreference.master, true),
       ]);
     },
+    variant: android,
   );
 
   testWidgets(
@@ -220,6 +234,7 @@ void main() {
         isNotNull,
       );
     },
+    variant: android,
   );
 
   for (final (language, label, direction) in [
@@ -232,7 +247,7 @@ void main() {
       await open(tester, language: language);
       expect(find.text(label), findsOneWidget);
       expect(Directionality.of(tester.element(find.text(label))), direction);
-    });
+    }, variant: android);
   }
 
   testWidgets(
@@ -251,5 +266,6 @@ void main() {
       expect(store.updates, isEmpty);
       expect(lifecycle.syncs, 0);
     },
+    variant: android,
   );
 }
