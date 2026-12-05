@@ -47,6 +47,33 @@ class ApiClient {
     );
   }
 
+  // Device requests must not trigger logout while
+  // holding the notification registration queue.
+  Future<http.Response> postWithoutAutoLogout(
+    String path, {
+    Object? body,
+  }) async {
+    final generation = auth.sessionGeneration;
+
+    if (!auth.isCurrentSession(generation)) {
+      throw StateError('No active authentication session');
+    }
+
+    final response = await _client
+        .post(
+          Uri.parse('$apiBaseUrl$path'),
+          headers: _headers(),
+          body: body == null ? null : jsonEncode(body),
+        )
+        .timeout(_timeout);
+
+    if (!auth.isCurrentSession(generation)) {
+      throw StateError('Authentication session changed');
+    }
+
+    return response;
+  }
+
   Future<http.Response> put(String path, {Map<String, dynamic>? body}) {
     return _sendWithRefresh(
       () => _client.put(

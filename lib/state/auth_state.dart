@@ -46,6 +46,30 @@ class AuthState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> Function(String? userId, String? accessToken)?
+  _notificationCleanup;
+
+  void configureNotificationCleanup(
+    Future<void> Function(String? userId, String? accessToken) callback,
+  ) {
+    _notificationCleanup = callback;
+  }
+
+  Future<void> _clearNotificationSession(
+    String? previousUserId,
+    String? previousAccessToken,
+  ) async {
+    final cleanup = _notificationCleanup;
+
+    if (cleanup == null) return;
+
+    try {
+      await cleanup(previousUserId, previousAccessToken);
+    } catch (_) {
+      debugPrint('Notification session cleanup failed');
+    }
+  }
+
   Future<void> Function()? _firebaseSignOut;
 
   bool _firebaseCleanupPending = true;
@@ -168,6 +192,8 @@ class AuthState extends ChangeNotifier {
           storedRefreshToken.trim().isNotEmpty;
 
       if (!hasValidSession) {
+        await _clearNotificationSession(storedUserId, storedAccessToken);
+
         // Clear invalid persisted session data directly.
         // Do not call clear() inside the state queue.
         await prefs.remove(_kAccessToken);
@@ -313,12 +339,20 @@ class AuthState extends ChangeNotifier {
     String? avatarUrl,
   }) {
     // Invalidate the previous session immediately.
+    final previousUserId = userId;
+    final previousAccessToken = this.accessToken;
+
     _invalidateSession();
 
     final generation = _sessionGeneration;
 
     return _serializeState(() async {
-      // Ignore superseded authentication operations.
+      // Always clean the captured previous session,
+      // even if this login operation was superseded.
+      if (previousUserId != null) {
+        await _clearNotificationSession(previousUserId, previousAccessToken);
+      }
+
       if (_sessionGeneration != generation) return;
 
       await _clearFirebaseSession();
@@ -433,6 +467,9 @@ class AuthState extends ChangeNotifier {
   // ========= Clear session =========
 
   Future<void> clear() {
+    final previousUserId = userId;
+    final previousAccessToken = accessToken;
+
     // Invalidate the current session immediately.
     _invalidateSession();
 
@@ -449,6 +486,8 @@ class AuthState extends ChangeNotifier {
       await prefs.remove(_kProfileImagePath);
 
       await _removeLegacyKeys(prefs);
+
+      await _clearNotificationSession(previousUserId, previousAccessToken);
 
       await _clearFirebaseSession();
 
