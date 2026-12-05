@@ -183,12 +183,10 @@ class ApiClient {
       return response;
     }
 
-    if (auth.accessToken != originalAccessToken && _accessToken() != null) {
-      return _retry(request, userId, refreshToken, generation);
-    }
-
-    final refreshed = await _refreshOnce(userId, refreshToken, generation);
-
+    final refreshed = await refreshAfterUnauthorized(
+      generation: generation,
+      rejectedAccessToken: originalAccessToken,
+    );
     if (!refreshed || !_isSameSession(userId, refreshToken, generation)) {
       return response;
     }
@@ -213,6 +211,27 @@ class ApiClient {
     }
 
     return response;
+  }
+
+  // Call outside queues that logout cleanup may need to acquire.
+  Future<bool> refreshAfterUnauthorized({
+    required int generation,
+    required String? rejectedAccessToken,
+  }) async {
+    if (!auth.isCurrentSession(generation)) return false;
+
+    final userId = auth.userId;
+    final refreshToken = auth.refreshToken;
+    if (userId == null || refreshToken == null || refreshToken.isEmpty) {
+      return false;
+    }
+
+    if (auth.accessToken != rejectedAccessToken && _accessToken() != null) {
+      return true;
+    }
+
+    final refreshed = await _refreshOnce(userId, refreshToken, generation);
+    return refreshed && _isSameSession(userId, refreshToken, generation);
   }
 
   // ========= Single-flight token refresh =========

@@ -8,6 +8,13 @@ import 'notification_cleanup_api.dart';
 import 'notification_session.dart';
 import 'notification_session_store.dart';
 
+class _RegistrationNeedsRefresh implements Exception {
+  final NotificationRegistrationUnauthorized challenge;
+  final Future<void> Function() retry;
+
+  _RegistrationNeedsRefresh(this.challenge, this.retry);
+}
+
 class NotificationRegistrationService {
   final AuthState auth;
   final NotificationApi api;
@@ -21,6 +28,7 @@ class NotificationRegistrationService {
   bool _tokenNeedsRetirement = false;
   bool _removeLegacySessionAfterDeletion = false;
   int? _conflictRecoveryGeneration;
+  int _lastRegistrationRequest = 0;
 
   NotificationRegistrationService({
     required this.auth,
@@ -75,11 +83,30 @@ class NotificationRegistrationService {
     return true;
   }
 
-  Future<void> _registerToken(
+  Future<void> _registerWithAuthRecovery(
+    Future<void> Function() attempt,
+  ) async {
+    try {
+      await _serialize(attempt);
+    } on _RegistrationNeedsRefresh catch (pending) {
+      // Refresh can persist authentication or log out. Both may wait for
+      // notification cleanup, so release the registration queue first.
+      if (!await pending.challenge.refresh()) throw pending.challenge;
+
+      try {
+        await _serialize(pending.retry);
+      } on _RegistrationNeedsRefresh catch (retry) {
+        throw retry.challenge;
+      }
+    }
+  }
+
+  Future<void> _sendRegistration(
     NotificationSession session,
     String token,
     String language,
   ) async {
+    final request = ++_lastRegistrationRequest;
     try {
       await api.register(
         installationId: session.installationId,
@@ -87,6 +114,50 @@ class NotificationRegistrationService {
         platform: platform,
         language: language,
       );
+    } on NotificationRegistrationUnauthorized catch (challenge) {
+      throw _RegistrationNeedsRefresh(challenge, () async {
+        if (request != _lastRegistrationRequest ||
+            !_isCurrentSession(session.userId, session.generation)) {
+          return;
+        }
+
+        final current = await store.restore(
+          userId: session.userId,
+          generation: session.generation,
+        );
+        if (current?.installationId != session.installationId ||
+            !_isCurrentSession(session.userId, session.generation)) {
+          return;
+        }
+
+        if (!await tokens.hasPermission().timeout(tokenOperationTimeout) ||
+            !_isCurrentSession(session.userId, session.generation)) {
+          return;
+        }
+        if (!await _prepareToken() ||
+            !_isCurrentSession(session.userId, session.generation)) {
+          return;
+        }
+        final currentToken = await tokens.getToken().timeout(
+          tokenOperationTimeout,
+        );
+        if (currentToken != token ||
+            !_isCurrentSession(session.userId, session.generation)) {
+          return;
+        }
+
+        await _registerToken(session, token, language);
+      });
+    }
+  }
+
+  Future<void> _registerToken(
+    NotificationSession session,
+    String token,
+    String language,
+  ) async {
+    try {
+      await _sendRegistration(session, token, language);
     } on NotificationRegistrationConflict {
       // The API rejects a token owned by another installation. Rotate once
       // per session, including after a crash interrupted previous cleanup.
@@ -109,12 +180,7 @@ class NotificationRegistrationService {
           !_isCurrentSession(session.userId, session.generation)) {
         return;
       }
-      await api.register(
-        installationId: session.installationId,
-        fcmToken: replacement,
-        platform: platform,
-        language: language,
-      );
+      await _sendRegistration(session, replacement, language);
     }
   }
 
@@ -142,7 +208,7 @@ class NotificationRegistrationService {
       return Future<void>.value();
     }
 
-    return _serialize(() async {
+    return _registerWithAuthRecovery(() async {
       if (!_isCurrentSession(userId, generation)) {
         return;
       }
@@ -202,7 +268,7 @@ class NotificationRegistrationService {
       return Future<void>.value();
     }
 
-    return _serialize(() async {
+    return _registerWithAuthRecovery(() async {
       if (!_isCurrentSession(userId, generation)) {
         return;
       }

@@ -116,6 +116,64 @@ void main() {
     await directory.delete(recursive: true);
   });
 
+  test('an empty authorization database has no matching session', () async {
+    final emptyPath = '${directory.path}/empty.db';
+    final empty = NotificationSessionStore(
+      factory: databaseFactoryFfi,
+      databasePath: emptyPath,
+    );
+    try {
+      expect(await empty.restore(userId: '100', generation: 1), isNull);
+      expect(
+        await empty.matches(
+          userId: '100',
+          installationId: await installation(),
+        ),
+        isFalse,
+      );
+    } finally {
+      await databaseFactoryFfi.deleteDatabase(emptyPath);
+    }
+  });
+
+  test(
+    'rejects malformed or empty persisted installation identifiers',
+    () async {
+      final db = await databaseFactoryFfi.openDatabase(path);
+      for (final invalid in ['', ' ', List.filled(129, 'x').join()]) {
+        await db.update('notification_authorization', {
+          'installation_id': invalid,
+        });
+        expect(await foreground.restore(userId: '100', generation: 1), isNull);
+        expect(
+          await foreground.matches(userId: '100', installationId: invalid),
+          isFalse,
+        );
+      }
+    },
+  );
+
+  test(
+    'another account cannot restore or match the stored installation',
+    () async {
+      final existing = await installation();
+      expect(await foreground.restore(userId: '200', generation: 1), isNull);
+      expect(
+        await foreground.matches(userId: '200', installationId: existing),
+        isFalse,
+      );
+      expect(
+        await validator.canDisplay(
+          NotificationPayload.tryParse({
+            ...data(existing),
+            'recipientUserId': '200',
+          })!,
+        ),
+        isFalse,
+      );
+    },
+  );
+
   test(
     'a fresh authorization database rejects a legacy installation',
     () async {

@@ -514,10 +514,15 @@ class AuthState extends ChangeNotifier {
   // ========= Access token =========
 
   Future<void> setAccessToken(String newAccessToken) {
+    final generation = _sessionGeneration;
     return _updateSession((prefs) async {
-      accessToken = newAccessToken;
+      if (!await prefs.setString(_kAccessToken, newAccessToken)) {
+        throw StateError('Access token could not be saved');
+      }
 
-      await prefs.setString(_kAccessToken, newAccessToken);
+      if (isCurrentSession(generation)) {
+        accessToken = newAccessToken;
+      }
     });
   }
 

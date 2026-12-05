@@ -74,36 +74,39 @@ void main() {
     expect(auth.isLoggedIn, isTrue);
   });
 
-  test('registration 401 does not trigger refresh or logout', () async {
-    var requestCount = 0;
-    var cleanupCount = 0;
+  test(
+    'registration 401 exposes recovery without refreshing or logging out',
+    () async {
+      var requestCount = 0;
+      var cleanupCount = 0;
 
-    auth.configureNotificationCleanup((_, _) async {
-      cleanupCount++;
-    });
+      auth.configureNotificationCleanup((_, _) async {
+        cleanupCount++;
+      });
 
-    final mock = MockClient((request) async {
-      requestCount++;
+      final mock = MockClient((request) async {
+        requestCount++;
 
-      expect(request.url.path, '/api/devices/register');
+        expect(request.url.path, '/api/devices/register');
 
-      return http.Response('{}', 401);
-    });
+        return http.Response('{}', 401);
+      });
 
-    final api = NotificationApi(
-      api: ApiClient(auth: auth, client: mock),
-    );
+      final api = NotificationApi(
+        api: ApiClient(auth: auth, client: mock),
+      );
 
-    await expectLater(
-      register(api).timeout(const Duration(seconds: 2)),
-      throwsA(isA<StateError>()),
-    );
+      await expectLater(
+        register(api).timeout(const Duration(seconds: 2)),
+        throwsA(isA<NotificationRegistrationUnauthorized>()),
+      );
 
-    expect(requestCount, 1);
-    expect(cleanupCount, 0);
-    expect(auth.isLoggedIn, isTrue);
-    expect(auth.accessToken, 'access-100');
-  });
+      expect(requestCount, 1);
+      expect(cleanupCount, 0);
+      expect(auth.isLoggedIn, isTrue);
+      expect(auth.accessToken, 'access-100');
+    },
+  );
 
   test('unregistration 401 does not trigger refresh or logout', () async {
     var requestCount = 0;
@@ -165,35 +168,40 @@ void main() {
     expect(auth.isLoggedIn, isFalse);
   });
 
-  test('old registration cannot complete for a new account', () async {
-    final started = Completer<void>();
-    final response = Completer<http.Response>();
+  for (final nextUser in ['200', '100']) {
+    final description = nextUser == '200'
+        ? 'old registration cannot complete for a new account'
+        : 'old registration cannot complete after same-account re-login';
+    test(description, () async {
+      final started = Completer<void>();
+      final response = Completer<http.Response>();
 
-    final mock = MockClient((request) async {
-      started.complete();
-      return response.future;
+      final mock = MockClient((request) async {
+        started.complete();
+        return response.future;
+      });
+
+      final api = NotificationApi(
+        api: ApiClient(auth: auth, client: mock),
+      );
+
+      final pending = register(api);
+
+      final assertion = expectLater(pending, throwsA(isA<StateError>()));
+
+      await started.future;
+
+      await login(nextUser);
+
+      response.complete(http.Response('', 204));
+
+      await assertion;
+
+      expect(auth.userId, nextUser);
+      expect(auth.accessToken, 'access-$nextUser');
+      expect(auth.isLoggedIn, isTrue);
     });
-
-    final api = NotificationApi(
-      api: ApiClient(auth: auth, client: mock),
-    );
-
-    final pending = register(api);
-
-    final assertion = expectLater(pending, throwsA(isA<StateError>()));
-
-    await started.future;
-
-    await login('200');
-
-    response.complete(http.Response('', 204));
-
-    await assertion;
-
-    expect(auth.userId, '200');
-    expect(auth.accessToken, 'access-200');
-    expect(auth.isLoggedIn, isTrue);
-  });
+  }
 
   test('registration without authentication sends no request', () async {
     await auth.logout();

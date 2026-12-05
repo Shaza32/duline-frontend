@@ -1,4 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:planning_app/services/api_client.dart';
 import 'package:planning_app/services/notifications/notification_cleanup_api.dart';
 
 import 'package:flutter/foundation.dart';
@@ -20,12 +25,14 @@ class FakeTokens extends Fake implements FcmTokenService {
   String? token = 'test-fcm-token';
 
   Completer<bool>? permissionGate;
+  void Function()? onPermissionCheck;
   Completer<void>? deletionGate;
   String? replacementToken;
   int deletionAttempts = 0;
 
   @override
   Future<bool> hasPermission() async {
+    onPermissionCheck?.call();
     return permissionGate == null ? permission : await permissionGate!.future;
   }
 
@@ -78,6 +85,10 @@ class FakeNotificationApi extends Fake implements NotificationApi {
 class _LegacyPreferences extends Fake implements SharedPreferencesAsync {
   final _keys = {NotificationRegistrationService.legacySessionKey};
   bool get present => _keys.isNotEmpty;
+
+  void markPresent() {
+    _keys.add(NotificationRegistrationService.legacySessionKey);
+  }
 
   @override
   Future<bool> containsKey(String key) async => _keys.contains(key);
@@ -300,6 +311,437 @@ void main() {
         'unclaimed-token',
       ]);
       expect(conflictingApi.registrations.single['installationId'], currentId);
+    },
+  );
+
+  ApiClient useHttpApi(
+    Future<http.Response> Function(http.Request) handler, {
+    SharedPreferencesAsync? legacyPreferences,
+  }) {
+    final client = MockClient(handler);
+    addTearDown(client.close);
+    final apiClient = ApiClient(auth: auth, client: client);
+    service = NotificationRegistrationService(
+      auth: auth,
+      api: NotificationApi(api: apiClient),
+      tokens: tokens,
+      store: store,
+      legacyPreferences: legacyPreferences,
+    );
+    return apiClient;
+  }
+
+  test(
+    'registration and an ordinary request share a refresh and retry with the new JWT',
+    () async {
+      final enteredRefresh = Completer<void>();
+      final ordinaryRejected = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final registrations = <http.Request>[];
+      var refreshCalls = 0;
+      final apiClient = useHttpApi((request) async {
+        final original =
+            request.headers['authorization'] == 'Bearer access-token';
+        switch (request.url.path) {
+          case '/api/auth/refresh':
+            refreshCalls++;
+            enteredRefresh.complete();
+            return refreshResponse.future;
+          case '/api/devices/register':
+            registrations.add(request);
+            return http.Response('', original ? 401 : 204);
+          case '/api/tasks':
+            if (original) ordinaryRejected.complete();
+            return http.Response('', original ? 401 : 200);
+          default:
+            fail('Unexpected HTTP path');
+        }
+      });
+
+      final registration = service.registerCurrentSession(language: 'en');
+      await enteredRefresh.future;
+      final ordinary = apiClient.get('/api/tasks');
+      await ordinaryRejected.future;
+      refreshResponse.complete(
+        http.Response('{"accessToken":"new-access"}', 200),
+      );
+
+      expect((await ordinary).statusCode, 200);
+      await registration;
+      expect(refreshCalls, 1);
+      expect(registrations, hasLength(2));
+      expect(registrations.last.headers['authorization'], 'Bearer new-access');
+      expect(registrations.last.body, registrations.first.body);
+      expect(
+        (await SharedPreferences.getInstance()).getString('accessToken'),
+        'new-access',
+      );
+      expect(tokens.deletionAttempts, 0);
+    },
+  );
+
+  test(
+    'a superseded registration cannot replay its older language after refresh',
+    () async {
+      final refreshStarted = Completer<void>();
+      final newerRejected = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final languages = <String>[];
+      var refreshCalls = 0;
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshCalls++;
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        languages.add(body['language'] as String);
+        if (request.headers['authorization'] == 'Bearer new-access') {
+          return http.Response('', 204);
+        }
+        if (languages.length == 2) newerRejected.complete();
+        return http.Response('', 401);
+      });
+
+      final older = service.registerCurrentSession(language: 'en');
+      await refreshStarted.future;
+      final newer = service.registerCurrentSession(language: 'ar');
+      await newerRejected.future;
+      refreshResponse.complete(
+        http.Response('{"accessToken":"new-access"}', 200),
+      );
+
+      await Future.wait([older, newer]);
+      expect(refreshCalls, 1);
+      expect(languages, ['en', 'ar', 'ar']);
+    },
+  );
+
+  test('a changed FCM token is not replayed after JWT renewal', () async {
+    final refreshStarted = Completer<void>();
+    final refreshResponse = Completer<http.Response>();
+    var registerCalls = 0;
+    useHttpApi((request) async {
+      if (request.url.path == '/api/auth/refresh') {
+        refreshStarted.complete();
+        return refreshResponse.future;
+      }
+      registerCalls++;
+      return http.Response('', 401);
+    });
+
+    final registration = service.registerCurrentSession(language: 'en');
+    await refreshStarted.future;
+    tokens.token = 'new-fcm';
+    refreshResponse.complete(
+      http.Response('{"accessToken":"new-access"}', 200),
+    );
+    await registration;
+
+    expect(registerCalls, 1);
+    expect(auth.accessToken, 'new-access');
+  });
+
+  test(
+    'logout during retry permission check prevents further FCM work',
+    () async {
+      final legacy = _LegacyPreferences();
+      await legacy.remove(NotificationRegistrationService.legacySessionKey);
+      final refreshStarted = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final retryPermissionStarted = Completer<void>();
+      var registrationCalls = 0;
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        registrationCalls++;
+        return http.Response('', 401);
+      }, legacyPreferences: legacy);
+
+      final registration = service.registerCurrentSession(language: 'en');
+      await refreshStarted.future;
+      final permissionGate = Completer<bool>();
+      tokens.permissionGate = permissionGate;
+      tokens.onPermissionCheck = retryPermissionStarted.complete;
+      refreshResponse.complete(
+        http.Response('{"accessToken":"new-access"}', 200),
+      );
+      await retryPermissionStarted.future;
+
+      legacy.markPresent();
+      await auth.logout();
+      permissionGate.complete(true);
+      await registration;
+
+      expect(legacy.present, isTrue);
+      expect(tokens.deletionAttempts, 0);
+      expect(registrationCalls, 1);
+    },
+  );
+
+  test(
+    'a concurrent token conflict supersedes the older unauthorized registration',
+    () async {
+      final refreshStarted = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final requests = <Map<String, dynamic>>[];
+      tokens.replacementToken = 'replacement-fcm';
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        requests.add(body);
+        if (body['language'] == 'en') return http.Response('', 401);
+        if (body['fcmToken'] == 'test-fcm-token') return http.Response('', 409);
+        return http.Response('', 204);
+      });
+
+      final older = service.registerCurrentSession(language: 'en');
+      await refreshStarted.future;
+      await service.registerCurrentSession(language: 'ar');
+      refreshResponse.complete(
+        http.Response('{"accessToken":"new-access"}', 200),
+      );
+      await older;
+
+      expect(requests.map((request) => request['language']), [
+        'en',
+        'ar',
+        'ar',
+      ]);
+      expect(requests.last['fcmToken'], 'replacement-fcm');
+      expect(tokens.deletionAttempts, 1);
+    },
+  );
+
+  test('a second registration 401 is terminal for that attempt', () async {
+    var refreshCalls = 0;
+    var registerCalls = 0;
+    useHttpApi((request) async {
+      if (request.url.path == '/api/auth/refresh') {
+        refreshCalls++;
+        return http.Response('{"accessToken":"new-access"}', 200);
+      }
+      registerCalls++;
+      return http.Response('', 401);
+    });
+
+    await expectLater(
+      service.registerCurrentSession(language: 'en'),
+      throwsA(isA<NotificationRegistrationUnauthorized>()),
+    );
+    expect(refreshCalls, 1);
+    expect(registerCalls, 2);
+    expect(auth.isLoggedIn, isTrue);
+    expect(tokens.deletionAttempts, 0);
+  });
+
+  for (final status in [401, 403]) {
+    test(
+      'refresh rejection $status permits queued logout cleanup to finish',
+      () async {
+        var registerCalls = 0;
+        var refreshCalls = 0;
+        final cleanupApi = FakeCleanupApi();
+        final cleanupCompleted = Completer<void>();
+        useHttpApi((request) async {
+          if (request.url.path == '/api/auth/refresh') {
+            refreshCalls++;
+            return http.Response('', status);
+          }
+          registerCalls++;
+          return http.Response('', 401);
+        });
+        auth.configureNotificationCleanup((userId, accessToken) async {
+          await service.cleanupPreviousSession(
+            userId: userId,
+            accessToken: accessToken,
+            cleanupApi: cleanupApi,
+          );
+          cleanupCompleted.complete();
+        });
+
+        await expectLater(
+          service
+              .registerCurrentSession(language: 'en')
+              .timeout(const Duration(seconds: 2)),
+          throwsA(isA<NotificationRegistrationUnauthorized>()),
+        );
+        expect(cleanupCompleted.isCompleted, isTrue);
+        expect(cleanupApi.requests, hasLength(1));
+        expect(registerCalls, 1);
+        expect(refreshCalls, 1);
+        expect(auth.isLoggedIn, isFalse);
+        expect(store.current, isNull);
+      },
+    );
+  }
+
+  test(
+    'a transient refresh network failure leaves the session available for later recovery',
+    () async {
+      var refreshCalls = 0;
+      var registerCalls = 0;
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshCalls++;
+          if (refreshCalls == 1) throw http.ClientException('Offline');
+          return http.Response('{"accessToken":"new-access"}', 200);
+        }
+        registerCalls++;
+        return http.Response(
+          '',
+          request.headers['authorization'] == 'Bearer new-access' ? 204 : 401,
+        );
+      });
+
+      await expectLater(
+        service.registerCurrentSession(language: 'en'),
+        throwsA(isA<NotificationRegistrationUnauthorized>()),
+      );
+      expect(auth.isLoggedIn, isTrue);
+      expect(store.current, isNotNull);
+      expect(registerCalls, 1);
+
+      await service.registerCurrentSession(language: 'en');
+      expect(refreshCalls, 2);
+      expect(registerCalls, 3);
+      expect(tokens.deletionAttempts, 0);
+    },
+  );
+
+  test(
+    'a device transport failure causes neither JWT refresh nor a retry',
+    () async {
+      final paths = <String>[];
+      useHttpApi((request) async {
+        paths.add(request.url.path);
+        throw http.ClientException('Offline');
+      });
+
+      await expectLater(
+        service.registerCurrentSession(language: 'en'),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(paths, ['/api/devices/register']);
+      expect(auth.isLoggedIn, isTrue);
+    },
+  );
+
+  for (final transition in ['logout', 'switch account', 'same-account login']) {
+    test('rejects a stale refresh after $transition', () async {
+      final refreshStarted = Completer<void>();
+      final refreshResponse = Completer<http.Response>();
+      final registrations = <http.Request>[];
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshStarted.complete();
+          return refreshResponse.future;
+        }
+        registrations.add(request);
+        return http.Response('', 401);
+      });
+
+      final originalId = store.current!.installationId;
+      final pending = service.registerCurrentSession(language: 'en');
+      final failed = expectLater(
+        pending,
+        throwsA(isA<NotificationRegistrationUnauthorized>()),
+      );
+      await refreshStarted.future;
+
+      if (transition == 'logout') {
+        await auth.logout().timeout(const Duration(seconds: 2));
+      } else {
+        await auth
+            .setUser(
+              id: transition == 'switch account' ? '200' : '100',
+              email: 'next@example.invalid',
+              name: 'Next session',
+              accessToken: 'next-access',
+              // The same account can have an identical refresh token on re-login.
+              refreshToken: 'refresh-token',
+              groups: [],
+            )
+            .timeout(const Duration(seconds: 2));
+      }
+
+      refreshResponse.complete(
+        transition == 'switch account'
+            ? http.Response('', 401)
+            : http.Response('{"accessToken":"stale-access"}', 200),
+      );
+      await failed;
+      expect(registrations, hasLength(1));
+      if (transition == 'logout') {
+        expect(auth.accessToken, isNull);
+        expect(store.current, isNull);
+      } else {
+        expect(auth.accessToken, 'next-access');
+        expect(store.current!.installationId, isNot(originalId));
+        expect(auth.isLoggedIn, isTrue);
+      }
+    });
+  }
+
+  test(
+    'a 401 after FCM conflict recovery retries the replacement token only',
+    () async {
+      final submitted = <String>[];
+      var refreshCalls = 0;
+      tokens.replacementToken = 'replacement-fcm';
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshCalls++;
+          return http.Response('{"accessToken":"new-access"}', 200);
+        }
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        submitted.add(body['fcmToken'] as String);
+        if (submitted.length == 1) return http.Response('', 409);
+        return http.Response(
+          '',
+          request.headers['authorization'] == 'Bearer new-access' ? 204 : 401,
+        );
+      });
+
+      await service.updateToken(token: tokens.token!, language: 'en');
+      expect(submitted, [
+        'test-fcm-token',
+        'replacement-fcm',
+        'replacement-fcm',
+      ]);
+      expect(refreshCalls, 1);
+      expect(tokens.deletionAttempts, 1);
+    },
+  );
+
+  test(
+    'a 409 after JWT renewal does not restart JWT or FCM recovery',
+    () async {
+      var registerCalls = 0;
+      var refreshCalls = 0;
+      tokens.replacementToken = 'replacement-fcm';
+      useHttpApi((request) async {
+        if (request.url.path == '/api/auth/refresh') {
+          refreshCalls++;
+          return http.Response('{"accessToken":"new-access"}', 200);
+        }
+        registerCalls++;
+        return http.Response('', registerCalls == 1 ? 401 : 409);
+      });
+
+      await expectLater(
+        service.registerCurrentSession(language: 'en'),
+        throwsA(isA<NotificationRegistrationConflict>()),
+      );
+      expect(registerCalls, 3);
+      expect(refreshCalls, 1);
+      expect(tokens.deletionAttempts, 1);
+      expect(auth.isLoggedIn, isTrue);
     },
   );
 
