@@ -89,6 +89,7 @@ Future<void> main() async {
   // Configure Firebase notification handling.
   final firebaseNotificationHandler = FirebaseNotificationHandler(
     handler: createNotificationHandler(
+      auth: auth,
       store: notificationStore,
       tokens: notificationTokens,
       localNotifications: localNotifications,

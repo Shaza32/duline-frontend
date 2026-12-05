@@ -6,10 +6,16 @@ import 'notification_session_store.dart';
 class NotificationSessionValidator {
   final NotificationSessionStore store;
 
-  NotificationSessionValidator({required this.store});
+  final bool Function(NotificationPayload payload)? activeSessionCheck;
+
+  NotificationSessionValidator({required this.store, this.activeSessionCheck});
 
   Future<bool> canDisplay(NotificationPayload payload) async {
     try {
+      if (activeSessionCheck?.call(payload) == false) {
+        return false;
+      }
+
       final prefs = await SharedPreferences.getInstance();
 
       // Reload persisted authentication data because
@@ -55,10 +61,12 @@ class NotificationSessionValidator {
         return false;
       }
 
-      return await store.matches(
+      final matches = await store.matches(
         userId: userId,
         installationId: payload.installationId,
       );
+
+      return matches && (activeSessionCheck?.call(payload) ?? true);
     } catch (_) {
       // Fail closed when local session validation fails.
       return false;

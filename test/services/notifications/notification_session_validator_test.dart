@@ -154,4 +154,74 @@ void main() {
 
     expect(await validator.canDisplay(payload()), isFalse);
   });
+
+  test('accepts matching active foreground session', () async {
+    validator = NotificationSessionValidator(
+      store: store,
+      activeSessionCheck: (_) => true,
+    );
+
+    expect(await validator.canDisplay(payload()), isTrue);
+  });
+
+  test('rejects inactive foreground session', () async {
+    validator = NotificationSessionValidator(
+      store: store,
+      activeSessionCheck: (_) => false,
+    );
+
+    expect(await validator.canDisplay(payload()), isFalse);
+  });
+
+  test('rejects account mismatch in foreground', () async {
+    const activeUserId = '200';
+
+    validator = NotificationSessionValidator(
+      store: store,
+      activeSessionCheck: (message) => message.recipientUserId == activeUserId,
+    );
+
+    expect(await validator.canDisplay(payload()), isFalse);
+  });
+
+  test('rejects foreground logout during storage access', () async {
+    var loggedIn = true;
+
+    validator = NotificationSessionValidator(
+      store: store,
+      activeSessionCheck: (_) => loggedIn,
+    );
+
+    store.beforeRestore = () async {
+      loggedIn = false;
+    };
+
+    expect(await validator.canDisplay(payload()), isFalse);
+  });
+
+  test('rejects foreground account switch during validation', () async {
+    var activeUserId = '100';
+
+    validator = NotificationSessionValidator(
+      store: store,
+      activeSessionCheck: (message) => message.recipientUserId == activeUserId,
+    );
+
+    store.beforeRestore = () async {
+      activeUserId = '200';
+    };
+
+    expect(await validator.canDisplay(payload()), isFalse);
+  });
+
+  test('fails closed when active session check throws', () async {
+    validator = NotificationSessionValidator(
+      store: store,
+      activeSessionCheck: (_) {
+        throw StateError('Session unavailable');
+      },
+    );
+
+    expect(await validator.canDisplay(payload()), isFalse);
+  });
 }

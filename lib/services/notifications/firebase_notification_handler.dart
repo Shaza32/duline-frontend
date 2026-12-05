@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../firebase_options.dart';
+import '../../state/auth_state.dart';
 
 import 'fcm_token_service.dart';
 import 'local_notification_service.dart';
@@ -15,6 +16,7 @@ import 'notification_deduplication_store.dart';
 import 'notification_message_handler.dart';
 
 NotificationMessageHandler createNotificationHandler({
+  AuthState? auth,
   NotificationSessionStore? store,
   FcmTokenService? tokens,
   LocalNotificationService? localNotifications,
@@ -22,7 +24,13 @@ NotificationMessageHandler createNotificationHandler({
   final sessionStore = store ?? NotificationSessionStore();
 
   return NotificationMessageHandler(
-    validator: NotificationSessionValidator(store: sessionStore),
+    validator: NotificationSessionValidator(
+      store: sessionStore,
+      activeSessionCheck: auth == null
+          ? null
+          : (payload) =>
+                auth.isLoggedIn && auth.userId == payload.recipientUserId,
+    ),
     deduplication: NotificationDeduplicationStore(),
     localNotifications: localNotifications ?? LocalNotificationService(),
     tokens: tokens ?? FcmTokenService(),
