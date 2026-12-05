@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'notification_payload.dart';
@@ -65,6 +66,21 @@ class LocalNotificationService {
     return 'duline:${payload.recipientUserId}:'
         '${payload.installationId}:'
         '${payload.notificationId}';
+  }
+
+  Future<bool?> showAuthorized(NotificationPayload payload) {
+    const channel = MethodChannel('duline/notification_gate');
+    return channel.invokeMethod<bool>('show', {
+      'userId': payload.recipientUserId,
+      'installationId': payload.installationId,
+      'id': notificationId(payload),
+      'tag': notificationTag(payload),
+      'title': payload.title,
+      'body': payload.body,
+      'channelId': channelId,
+      'channelName': channelName,
+      'channelDescription': channelDescription,
+    });
   }
 
   Future<bool> show(NotificationPayload payload) async {

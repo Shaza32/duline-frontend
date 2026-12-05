@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -60,7 +61,20 @@ Future<void> main() async {
     api: notificationApi,
     tokens: notificationTokens,
     store: notificationStore,
+    legacyPreferences: SharedPreferencesAsync(),
   );
+
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    auth.configureNotificationAuthorization(
+      revoke: notificationStore.revoke,
+      authorize: (userId, generation, restoring) => notificationStore.authorize(
+        userId: userId,
+        generation: generation,
+        restoring: restoring,
+        isCurrent: () => auth.sessionGeneration == generation,
+      ),
+    );
+  }
 
   // Remove notifications and device registration
   // during logout and account switching.

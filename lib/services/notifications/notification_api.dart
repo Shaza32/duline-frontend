@@ -1,5 +1,9 @@
 import '../api_client.dart';
 
+class NotificationRegistrationConflict implements Exception {
+  const NotificationRegistrationConflict();
+}
+
 class NotificationApi {
   final ApiClient api;
 
@@ -30,6 +34,10 @@ class NotificationApi {
 
     if (!auth.isCurrentSession(generation)) {
       throw StateError('Authentication session changed');
+    }
+
+    if (response.statusCode == 409) {
+      throw const NotificationRegistrationConflict();
     }
 
     if (response.statusCode != 204) {

@@ -23,6 +23,7 @@ NotificationMessageHandler createNotificationHandler({
 }) {
   final sessionStore = store ?? NotificationSessionStore();
 
+  final local = localNotifications ?? LocalNotificationService();
   return NotificationMessageHandler(
     validator: NotificationSessionValidator(
       store: sessionStore,
@@ -32,7 +33,8 @@ NotificationMessageHandler createNotificationHandler({
                 auth.isLoggedIn && auth.userId == payload.recipientUserId,
     ),
     deduplication: NotificationDeduplicationStore(),
-    localNotifications: localNotifications ?? LocalNotificationService(),
+    localNotifications: local,
+    showAuthorized: local.showAuthorized,
     tokens: tokens ?? FcmTokenService(),
   );
 }

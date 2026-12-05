@@ -22,25 +22,11 @@ class NotificationSessionValidator {
       // background isolates may have a separate cache.
       await prefs.reload();
 
-      final userId = prefs.getString('userId');
-      final accessToken = prefs.getString('accessToken');
-      final refreshToken = prefs.getString('refreshToken');
-
-      if (userId == null ||
-          userId.trim().isEmpty ||
-          accessToken == null ||
-          accessToken.trim().isEmpty ||
-          refreshToken == null ||
-          refreshToken.trim().isEmpty) {
-        return false;
-      }
-
-      if (payload.recipientUserId != userId) {
-        return false;
-      }
+      final userId = payload.recipientUserId;
+      final credentials = _credentials(prefs, userId);
+      if (credentials == null) return false;
 
       final session = await store.restore(userId: userId, generation: 0);
-
       if (session == null) {
         return false;
       }
@@ -55,11 +41,7 @@ class NotificationSessionValidator {
       // Recheck authentication after asynchronous storage access.
       await prefs.reload();
 
-      if (prefs.getString('userId') != userId ||
-          prefs.getString('accessToken') != accessToken ||
-          prefs.getString('refreshToken') != refreshToken) {
-        return false;
-      }
+      if (_credentials(prefs, userId) != credentials) return false;
 
       final matches = await store.matches(
         userId: userId,
@@ -71,5 +53,18 @@ class NotificationSessionValidator {
       // Fail closed when local session validation fails.
       return false;
     }
+  }
+
+  (String, String)? _credentials(SharedPreferences prefs, String userId) {
+    final accessToken = prefs.getString('accessToken');
+    final refreshToken = prefs.getString('refreshToken');
+    if (prefs.getString('userId') != userId ||
+        accessToken == null ||
+        accessToken.trim().isEmpty ||
+        refreshToken == null ||
+        refreshToken.trim().isEmpty) {
+      return null;
+    }
+    return (accessToken, refreshToken);
   }
 }

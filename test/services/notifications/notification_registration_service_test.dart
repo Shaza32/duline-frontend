@@ -20,6 +20,9 @@ class FakeTokens extends Fake implements FcmTokenService {
   String? token = 'test-fcm-token';
 
   Completer<bool>? permissionGate;
+  Completer<void>? deletionGate;
+  String? replacementToken;
+  int deletionAttempts = 0;
 
   @override
   Future<bool> hasPermission() async {
@@ -41,13 +44,15 @@ class FakeTokens extends Fake implements FcmTokenService {
 
   @override
   Future<void> deleteToken() async {
+    deletionAttempts++;
+    await deletionGate?.future;
     if (failDeletion) {
       throw StateError('Simulated offline failure');
     }
 
     autoInit = false;
     tokenDeleted = true;
-    token = null;
+    token = replacementToken;
   }
 }
 
@@ -67,6 +72,42 @@ class FakeNotificationApi extends Fake implements NotificationApi {
       'platform': platform,
       'language': language,
     });
+  }
+}
+
+class _LegacyPreferences extends Fake implements SharedPreferencesAsync {
+  final _keys = {NotificationRegistrationService.legacySessionKey};
+  bool get present => _keys.isNotEmpty;
+
+  @override
+  Future<bool> containsKey(String key) async => _keys.contains(key);
+
+  @override
+  Future<void> remove(String key) async {
+    _keys.remove(key);
+  }
+}
+
+class _ConflictingRegistration extends FakeNotificationApi {
+  final attemptedTokens = <String>[];
+
+  @override
+  Future<void> register({
+    required String installationId,
+    required String fcmToken,
+    required String platform,
+    required String language,
+  }) async {
+    attemptedTokens.add(fcmToken);
+    if (attemptedTokens.length == 1) {
+      throw const NotificationRegistrationConflict();
+    }
+    await super.register(
+      installationId: installationId,
+      fcmToken: fcmToken,
+      platform: platform,
+      language: language,
+    );
   }
 }
 
@@ -91,28 +132,23 @@ class FakeSessionStore extends Fake implements NotificationSessionStore {
     );
   }
 
+  NotificationSession? revoked;
+
   @override
-  Future<NotificationSession> restoreOrCreate({
-    required String userId,
-    required int generation,
-  }) async {
-    final existing = await restore(userId: userId, generation: generation);
-
-    current =
-        existing ??
-        NotificationSession.create(userId: userId, generation: generation);
-
-    return current!;
+  Future<void> revoke() async {
+    revoked = current ?? revoked;
+    current = null;
   }
 
   @override
-  Future<void> clear() async {
-    current = null;
+  Future<NotificationSession?> restoreRevoked(String userId) async {
+    return revoked?.userId == userId ? revoked : null;
   }
 }
 
 class FakeCleanupApi extends Fake implements NotificationCleanupApi {
   bool succeeds = true;
+  bool throwOnUnregister = false;
 
   final List<Map<String, String>> requests = [];
 
@@ -126,6 +162,7 @@ class FakeCleanupApi extends Fake implements NotificationCleanupApi {
       'accessToken': accessToken,
     });
 
+    if (throwOnUnregister) throw StateError('Network failure');
     return succeeds;
   }
 }
@@ -168,7 +205,17 @@ void main() {
 
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
+    store = FakeSessionStore();
     auth = AuthState();
+    auth.configureNotificationAuthorization(
+      revoke: store.revoke,
+      authorize: (userId, generation, _) async {
+        store.current = NotificationSession.create(
+          userId: userId,
+          generation: generation,
+        );
+      },
+    );
 
     auth.configureFirebaseSignOut(() async {});
 
@@ -183,8 +230,6 @@ void main() {
 
     tokens = FakeTokens();
     api = FakeNotificationApi();
-    store = FakeSessionStore();
-
     service = NotificationRegistrationService(
       auth: auth,
       api: api,
@@ -197,6 +242,66 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     auth.dispose();
   });
+
+  test(
+    'legacy token retirement must settle before a new token can register',
+    () async {
+      final legacy = _LegacyPreferences();
+      final pendingDeletion = Completer<void>();
+      tokens.deletionGate = pendingDeletion;
+      tokens.replacementToken = 'new-token';
+      service = NotificationRegistrationService(
+        auth: auth,
+        api: api,
+        tokens: tokens,
+        store: store,
+        legacyPreferences: legacy,
+        tokenOperationTimeout: Duration.zero,
+      );
+
+      await service.registerCurrentSession(language: 'en');
+      await service.registerCurrentSession(language: 'en');
+      expect(api.registrations, isEmpty);
+      expect(tokens.deletionAttempts, 1);
+      expect(legacy.present, isTrue);
+
+      pendingDeletion.complete();
+      await pumpEventQueue();
+      await service.registerCurrentSession(language: 'en');
+      await service.registerCurrentSession(language: 'en');
+
+      expect(legacy.present, isFalse);
+      expect(api.registrations.map((entry) => entry['fcmToken']), [
+        'new-token',
+        'new-token',
+      ]);
+      expect(tokens.deletionAttempts, 1);
+    },
+  );
+
+  test(
+    'a server token conflict rotates and retries with the current installation',
+    () async {
+      final conflictingApi = _ConflictingRegistration();
+      final currentId = store.current!.installationId;
+      tokens.replacementToken = 'unclaimed-token';
+      service = NotificationRegistrationService(
+        auth: auth,
+        api: conflictingApi,
+        tokens: tokens,
+        store: store,
+      );
+
+      await service.registerCurrentSession(language: 'en');
+
+      expect(tokens.deletionAttempts, 1);
+      expect(conflictingApi.attemptedTokens, [
+        'test-fcm-token',
+        'unclaimed-token',
+      ]);
+      expect(conflictingApi.registrations.single['installationId'], currentId);
+    },
+  );
 
   test('registers the authenticated Android device', () async {
     await service.registerCurrentSession(language: 'de');
@@ -220,7 +325,7 @@ void main() {
 
     expect(api.registrations, isEmpty);
     expect(tokens.autoInit, isFalse);
-    expect(store.current, isNull);
+    expect(store.current, isNotNull);
   });
 
   test('does not register without authentication', () async {
@@ -277,6 +382,7 @@ void main() {
   });
 
   test('does not update token without stored session', () async {
+    await store.revoke();
     await service.updateToken(token: tokens.token!, language: 'en');
 
     expect(api.registrations, isEmpty);
@@ -314,11 +420,29 @@ void main() {
     expect(api.registrations.last['installationId'], installationId);
   });
 
+  test('token retirement still runs when remote unregister throws', () async {
+    await store.revoke();
+    final cleanupApi = FakeCleanupApi()..throwOnUnregister = true;
+
+    await expectLater(
+      service.cleanupPreviousSession(
+        userId: '100',
+        accessToken: 'access-token',
+        cleanupApi: cleanupApi,
+      ),
+      throwsStateError,
+    );
+
+    expect(tokens.tokenDeleted, isTrue);
+    expect(store.current, isNull);
+  });
+
   test('logout clears the local notification session', () async {
     await service.registerCurrentSession(language: 'en');
 
     final cleanupApi = FakeCleanupApi();
 
+    await store.revoke();
     await service.cleanupPreviousSession(
       userId: '100',
       accessToken: 'access-token',
@@ -336,6 +460,7 @@ void main() {
     final installationId = store.current!.installationId;
     final cleanupApi = FakeCleanupApi();
 
+    await store.revoke();
     await service.cleanupPreviousSession(
       userId: '100',
       accessToken: 'previous-access-token',
@@ -356,6 +481,7 @@ void main() {
 
     tokens.failDeletion = true;
 
+    await store.revoke();
     await service.cleanupPreviousSession(
       userId: '100',
       accessToken: 'access-token',
@@ -367,9 +493,11 @@ void main() {
     expect(tokens.tokenDeleted, isFalse);
   });
 
-  test('logout works without a previous registration', () async {
+  test('logout works without a previous authorization', () async {
+    store.current = null;
     final cleanupApi = FakeCleanupApi();
 
+    await store.revoke();
     await service.cleanupPreviousSession(
       userId: '100',
       accessToken: 'access-token',
@@ -386,6 +514,7 @@ void main() {
 
     final cleanupApi = FakeCleanupApi();
 
+    await store.revoke();
     await service.cleanupPreviousSession(
       userId: '100',
       accessToken: null,
@@ -441,6 +570,52 @@ void main() {
 
     expect(cleanupApi.requests.single['installationId'], installationId);
   });
+
+  test(
+    'account switch revokes authorization while registration is blocked',
+    () async {
+      final blockingApi = BlockingNotificationApi();
+      final cleanupApi = FakeCleanupApi();
+      service = NotificationRegistrationService(
+        auth: auth,
+        api: blockingApi,
+        tokens: tokens,
+        store: store,
+      );
+
+      final cleanupStarted = Completer<void>();
+      auth.configureNotificationCleanup((userId, accessToken) {
+        cleanupStarted.complete();
+        return service.cleanupPreviousSession(
+          userId: userId,
+          accessToken: accessToken,
+          cleanupApi: cleanupApi,
+        );
+      });
+
+      final registration = service.registerCurrentSession(language: 'en');
+      await blockingApi.started.future;
+      final oldId = store.current!.installationId;
+      final switching = auth.setUser(
+        id: '200',
+        email: 'next@example.invalid',
+        name: 'Next User',
+        accessToken: 'next-access',
+        refreshToken: 'next-refresh',
+        groups: [],
+      );
+      await cleanupStarted.future;
+      expect(store.current, isNull);
+      expect(auth.isLoggedIn, isFalse);
+      expect(cleanupApi.requests, isEmpty);
+
+      blockingApi.release.complete();
+      await Future.wait([registration, switching]);
+      expect(cleanupApi.requests.single['installationId'], oldId);
+      expect(store.current!.userId, '200');
+      expect(store.current!.installationId, isNot(oldId));
+    },
+  );
 
   test('failed registration does not block queued logout', () async {
     final blockingApi = BlockingNotificationApi();

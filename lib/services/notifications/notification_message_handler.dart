@@ -21,12 +21,14 @@ class NotificationMessageHandler {
   final NotificationDeduplicationStore deduplication;
   final LocalNotificationService localNotifications;
   final FcmTokenService tokens;
+  final Future<bool?> Function(NotificationPayload) showAuthorized;
 
   NotificationMessageHandler({
     required this.validator,
     required this.deduplication,
     required this.localNotifications,
     required this.tokens,
+    required this.showAuthorized,
   });
 
   Future<void> _queue = Future<void>.value();
@@ -77,7 +79,16 @@ class NotificationMessageHandler {
         return NotificationHandlingResult.invalidSession;
       }
 
-      final displayed = await localNotifications.show(payload);
+      bool? displayed;
+      try {
+        displayed = await showAuthorized(payload);
+      } catch (_) {
+        await localNotifications.cancel(payload);
+        rethrow;
+      }
+      if (displayed == null) {
+        return NotificationHandlingResult.invalidSession;
+      }
 
       if (!displayed) {
         return NotificationHandlingResult.failed;

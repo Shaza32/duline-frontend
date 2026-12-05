@@ -111,9 +111,29 @@ void main() {
       validator: validator,
       deduplication: deduplication,
       localNotifications: local,
+      showAuthorized: local.show,
       tokens: tokens,
     );
   });
+
+  test(
+    'native denial prevents display after a successful Dart precheck',
+    () async {
+      handler = NotificationMessageHandler(
+        validator: validator,
+        deduplication: deduplication,
+        tokens: tokens,
+        localNotifications: local,
+        showAuthorized: (_) async => null,
+      );
+
+      expect(
+        await handler.handle(validPayload()),
+        NotificationHandlingResult.invalidSession,
+      );
+      expect(local.displayCount, 0);
+    },
+  );
 
   test('displays a valid authenticated notification', () async {
     final result = await handler.handle(validPayload());

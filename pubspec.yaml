@@ -33,6 +33,8 @@ dependencies:
   flutter_local_notifications: ^23.0.4
   uuid: ^4.6.0
   sqflite: ^2.4.6
+  duline_notification_gate:
+    path: packages/duline_notification_gate
 dev_dependencies:
   flutter_test:
     sdk: flutter

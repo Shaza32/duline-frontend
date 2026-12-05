@@ -1,0 +1,14 @@
+name: duline_notification_gate
+version: 0.0.1
+publish_to: none
+environment:
+  sdk: ^3.10.1
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: at.nestly.notification_gate
+        pluginClass: NotificationGatePlugin

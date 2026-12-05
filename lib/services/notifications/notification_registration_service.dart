@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../state/auth_state.dart';
 import 'fcm_token_service.dart';
@@ -12,12 +13,22 @@ class NotificationRegistrationService {
   final NotificationApi api;
   final FcmTokenService tokens;
   final NotificationSessionStore store;
+  final SharedPreferencesAsync? legacyPreferences;
+  final Duration tokenOperationTimeout;
+
+  static const legacySessionKey = 'duline.notification.session.v1';
+  Future<bool>? _tokenDeletion;
+  bool _tokenNeedsRetirement = false;
+  bool _removeLegacySessionAfterDeletion = false;
+  int? _conflictRecoveryGeneration;
 
   NotificationRegistrationService({
     required this.auth,
     required this.api,
     required this.tokens,
     required this.store,
+    this.legacyPreferences,
+    this.tokenOperationTimeout = const Duration(seconds: 5),
   });
 
   Future<void> _queue = Future<void>.value();
@@ -31,6 +42,80 @@ class NotificationRegistrationService {
     );
 
     return next;
+  }
+
+  Future<bool> _retireToken() async {
+    _tokenNeedsRetirement = true;
+    final deletion = _tokenDeletion ??= Future<bool>.microtask(_deleteToken);
+    return deletion.timeout(tokenOperationTimeout, onTimeout: () => false);
+  }
+
+  Future<bool> _deleteToken() async {
+    try {
+      await tokens.deleteToken();
+      if (_removeLegacySessionAfterDeletion) {
+        await legacyPreferences!.remove(legacySessionKey);
+        _removeLegacySessionAfterDeletion = false;
+      }
+      _tokenNeedsRetirement = false;
+      return true;
+    } catch (_) {
+      debugPrint('FCM token cleanup incomplete');
+      return false;
+    } finally {
+      _tokenDeletion = null;
+    }
+  }
+
+  Future<bool> _prepareToken() async {
+    final preferences = legacyPreferences;
+    final hasLegacy = await preferences?.containsKey(legacySessionKey) ?? false;
+    if (hasLegacy) _removeLegacySessionAfterDeletion = true;
+    if (hasLegacy || _tokenNeedsRetirement) return _retireToken();
+    return true;
+  }
+
+  Future<void> _registerToken(
+    NotificationSession session,
+    String token,
+    String language,
+  ) async {
+    try {
+      await api.register(
+        installationId: session.installationId,
+        fcmToken: token,
+        platform: platform,
+        language: language,
+      );
+    } on NotificationRegistrationConflict {
+      // The API rejects a token owned by another installation. Rotate once
+      // per session, including after a crash interrupted previous cleanup.
+      if (!_isCurrentSession(session.userId, session.generation) ||
+          _conflictRecoveryGeneration == session.generation) {
+        rethrow;
+      }
+      _conflictRecoveryGeneration = session.generation;
+      if (!await _retireToken() ||
+          !_isCurrentSession(session.userId, session.generation)) {
+        return;
+      }
+      await tokens.enableAutoInit().timeout(tokenOperationTimeout);
+      if (!_isCurrentSession(session.userId, session.generation)) return;
+      final replacement = await tokens.getToken().timeout(
+        tokenOperationTimeout,
+      );
+      if (replacement == null ||
+          replacement == token ||
+          !_isCurrentSession(session.userId, session.generation)) {
+        return;
+      }
+      await api.register(
+        installationId: session.installationId,
+        fcmToken: replacement,
+        platform: platform,
+        language: language,
+      );
+    }
   }
 
   bool _isCurrentSession(String userId, int generation) {
@@ -62,7 +147,7 @@ class NotificationRegistrationService {
         return;
       }
 
-      if (!await tokens.hasPermission()) {
+      if (!await tokens.hasPermission().timeout(tokenOperationTimeout)) {
         return;
       }
 
@@ -70,29 +155,30 @@ class NotificationRegistrationService {
         return;
       }
 
-      final session = await store.restoreOrCreate(
+      final session = await store.restore(
         userId: userId,
         generation: generation,
       );
 
-      if (!_isCurrentSession(userId, generation)) {
-        await store.clear();
+      if (session == null || !_isCurrentSession(userId, generation)) {
         return;
       }
 
-      await tokens.enableAutoInit();
-
-      if (!_isCurrentSession(userId, generation)) {
-        await tokens.disableAutoInit();
-        await store.clear();
+      if (!await _prepareToken() || !_isCurrentSession(userId, generation)) {
         return;
       }
 
-      final token = await tokens.getToken();
+      await tokens.enableAutoInit().timeout(tokenOperationTimeout);
 
       if (!_isCurrentSession(userId, generation)) {
-        await tokens.disableAutoInit();
-        await store.clear();
+        await tokens.disableAutoInit().timeout(tokenOperationTimeout);
+        return;
+      }
+
+      final token = await tokens.getToken().timeout(tokenOperationTimeout);
+
+      if (!_isCurrentSession(userId, generation)) {
+        await tokens.disableAutoInit().timeout(tokenOperationTimeout);
         return;
       }
 
@@ -100,12 +186,7 @@ class NotificationRegistrationService {
         return;
       }
 
-      await api.register(
-        installationId: session.installationId,
-        fcmToken: token,
-        platform: platform,
-        language: language,
-      );
+      await _registerToken(session, token, language);
     });
   }
 
@@ -135,7 +216,7 @@ class NotificationRegistrationService {
         return;
       }
 
-      if (!await tokens.hasPermission()) {
+      if (!await tokens.hasPermission().timeout(tokenOperationTimeout)) {
         return;
       }
 
@@ -143,18 +224,19 @@ class NotificationRegistrationService {
         return;
       }
 
-      final currentToken = await tokens.getToken();
+      if (!await _prepareToken() || !_isCurrentSession(userId, generation)) {
+        return;
+      }
+
+      final currentToken = await tokens.getToken().timeout(
+        tokenOperationTimeout,
+      );
 
       if (currentToken != token || !_isCurrentSession(userId, generation)) {
         return;
       }
 
-      await api.register(
-        installationId: session.installationId,
-        fcmToken: token,
-        platform: platform,
-        language: language,
-      );
+      await _registerToken(session, token, language);
     });
   }
 
@@ -169,37 +251,34 @@ class NotificationRegistrationService {
 
     return _serialize(() async {
       NotificationSession? previousSession;
-
-      try {
-        if (userId != null) {
-          previousSession = await store.restore(userId: userId, generation: 0);
+      if (userId != null) {
+        try {
+          previousSession = await store.restoreRevoked(userId);
+        } catch (_) {
+          debugPrint('Previous notification installation unavailable');
         }
-      } finally {
-        // Remove the local notification session first.
-        await store.clear();
       }
 
       try {
-        await tokens.disableAutoInit();
+        await tokens.disableAutoInit().timeout(tokenOperationTimeout);
       } catch (_) {
         debugPrint('FCM auto initialization cleanup failed');
       }
 
-      if (previousSession != null && accessToken != null) {
-        final removed = await cleanupApi.unregister(
-          installationId: previousSession.installationId,
-          accessToken: accessToken,
-        );
-
-        if (!removed) {
-          debugPrint('Remote device cleanup incomplete');
-        }
-      }
-
       try {
-        await tokens.deleteToken().timeout(const Duration(seconds: 5));
-      } catch (_) {
-        debugPrint('FCM token cleanup incomplete');
+        if (previousSession != null && accessToken != null) {
+          final removed = await cleanupApi.unregister(
+            installationId: previousSession.installationId,
+            accessToken: accessToken,
+          );
+          if (!removed) {
+            debugPrint('Remote device cleanup incomplete');
+          }
+        }
+      } finally {
+        if (!await _retireToken()) {
+          debugPrint('FCM token retirement pending');
+        }
       }
     });
   }
