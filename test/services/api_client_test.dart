@@ -137,6 +137,48 @@ void main() {
     expect(requestCount, 2);
     expect(refreshCount, 1);
   });
+  test(
+    'A freshly refreshed token rejected by the startup probe ends the session',
+    () async {
+      final paths = <String>[];
+      final mock = MockClient((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/api/auth/refresh') {
+          return http.Response('{"accessToken":"new-access-token"}', 200);
+        }
+        return http.Response('{}', 401);
+      });
+      final api = ApiClient(auth: auth, client: mock);
+
+      await api.validateRestoredSession();
+
+      expect(paths, ['/api/auth/me', '/api/auth/refresh', '/api/auth/me']);
+      expect(auth.isLoggedIn, isFalse);
+      expect(auth.refreshToken, isNull);
+    },
+  );
+
+  test(
+    'A refreshed token rejected by the JWT filter ends the active session',
+    () async {
+      final paths = <String>[];
+      final mock = MockClient((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/api/auth/refresh') {
+          return http.Response('{"accessToken":"new-access-token"}', 200);
+        }
+        return http.Response('{"code":"invalid_token"}', 401);
+      });
+      final api = ApiClient(auth: auth, client: mock);
+
+      final response = await api.get('/api/groups/my');
+
+      expect(response.statusCode, 401);
+      expect(paths, ['/api/groups/my', '/api/auth/refresh', '/api/groups/my']);
+      expect(auth.isLoggedIn, isFalse);
+    },
+  );
+
   test('Concurrent requests share a single token refresh', () async {
     int refreshCount = 0;
     int requestCount = 0;

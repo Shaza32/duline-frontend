@@ -32,6 +32,7 @@ dependencies:
   firebase_messaging: ^15.2.10
   flutter_local_notifications: ^23.0.4
   uuid: ^4.6.0
+  crypto: ^3.0.8
   sqflite: ^2.4.6
   duline_notification_gate:
     path: packages/duline_notification_gate
@@ -46,6 +47,5 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/Duline_logo.png
     - assets/duline_logo_new.png
     - assets/duline_background.png

@@ -1,60 +1,71 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'notification_diagnostics.dart';
 import 'notification_payload.dart';
 import 'notification_session_store.dart';
 
+enum NotificationValidation {
+  allowed,
+  invalidSession,
+  preferencesDisabled,
+  storageUnavailable,
+}
+
 class NotificationSessionValidator {
   final NotificationSessionStore store;
-
   final bool Function(NotificationPayload payload)? activeSessionCheck;
 
   NotificationSessionValidator({required this.store, this.activeSessionCheck});
 
-  Future<bool> canDisplay(NotificationPayload payload) async {
+  Future<bool> canDisplay(NotificationPayload payload) async =>
+      await validate(payload) == NotificationValidation.allowed;
+
+  Future<NotificationValidation> validate(
+    NotificationPayload payload, {
+    NotificationTrace? trace,
+  }) async {
+    const invalid = NotificationValidation.invalidSession;
     try {
-      if (activeSessionCheck?.call(payload) == false) {
-        return false;
-      }
+      if (activeSessionCheck?.call(payload) == false) return invalid;
 
       final prefs = await SharedPreferences.getInstance();
-
-      // Reload persisted authentication data because
-      // background isolates may have a separate cache.
+      // Background isolates may have a separate authentication cache.
       await prefs.reload();
 
       final userId = payload.recipientUserId;
       final credentials = _credentials(prefs, userId);
-      if (credentials == null) return false;
+      if (credentials == null) return invalid;
 
       final session = await store.restore(userId: userId, generation: 0);
-      if (session == null) {
-        return false;
-      }
-
-      if (!payload.matchesSession(
-        userId: session.userId,
-        installationId: session.installationId,
-      )) {
-        return false;
+      if (session == null ||
+          !payload.matchesSession(
+            userId: session.userId,
+            installationId: session.installationId,
+          )) {
+        return invalid;
       }
 
       // Recheck authentication after asynchronous storage access.
       await prefs.reload();
-
-      if (_credentials(prefs, userId) != credentials) return false;
-
-      final matches = await store.matches(
+      if (_credentials(prefs, userId) != credentials) return invalid;
+      if (!await store.matches(
         userId: userId,
         installationId: payload.installationId,
-      );
+      )) {
+        return invalid;
+      }
+      trace?.stage(NotificationStage.sessionAuthorized);
 
-      if (!matches) return false;
       final preferences = await store.readPreferences(userId);
-      return preferences.allows(payload.type) &&
-          (activeSessionCheck?.call(payload) ?? true);
+      if (!preferences.allows(payload.type)) {
+        return NotificationValidation.preferencesDisabled;
+      }
+      trace?.stage(NotificationStage.preferencesAllowed);
+      return (activeSessionCheck?.call(payload) ?? true)
+          ? NotificationValidation.allowed
+          : invalid;
     } catch (_) {
-      // Fail closed when local session validation fails.
-      return false;
+      return NotificationValidation.storageUnavailable;
     }
   }
 

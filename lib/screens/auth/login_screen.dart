@@ -3,7 +3,6 @@ import 'package:provider/provider.dart';
 
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
-import '../main_shell.dart';
 
 import '../../services/auth_api.dart';
 import '../../state/auth_state.dart';
@@ -41,8 +40,16 @@ class _LoginScreenState extends State<LoginScreen> {
   // LOGIN LOGIC
 
   Future<void> _submit() async {
-    if (_isLoading) return;
-    if (!_formKey.currentState!.validate()) return;
+    if (_isLoading) {
+      return;
+    }
+    final form = _formKey.currentState;
+    if (form == null) {
+      return;
+    }
+    if (!form.validate()) {
+      return;
+    }
 
     FocusScope.of(context).unfocus();
 
@@ -53,11 +60,14 @@ class _LoginScreenState extends State<LoginScreen> {
 
     try {
       final authState = context.read<AuthState>();
+      final generation = authState.sessionGeneration;
 
       final result = await AuthApi.login(
         email: _emailCtrl.text.trim(),
-        password: _passwordCtrl.text.trim(),
+        password: _passwordCtrl.text,
       );
+
+      if (!mounted || authState.sessionGeneration != generation) return;
 
       await authState.setUser(
         id: result.userId.toString(),
@@ -68,18 +78,14 @@ class _LoginScreenState extends State<LoginScreen> {
         groups: result.groups,
         avatarUrl: result.avatarUrl,
       );
-
-      if (!mounted) return;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (_) => const MainShell()),
-      );
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
 
       setState(() {
-        _error = context.stringsRead.loginInvalidCredentials;
+        final strings = context.stringsRead;
+        _error = error is AuthLoginException && error.isInvalidCredentials
+            ? strings.loginInvalidCredentials
+            : strings.loginFailed;
       });
     } finally {
       if (mounted) {
@@ -330,6 +336,8 @@ class _LoginScreenState extends State<LoginScreen> {
     return TextFormField(
       controller: controller,
       obscureText: obscure,
+      autocorrect: false,
+      enableSuggestions: false,
       validator: validator,
       keyboardType: keyboardType,
       autofillHints: autofillHints,

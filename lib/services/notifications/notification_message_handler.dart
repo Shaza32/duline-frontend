@@ -1,10 +1,11 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
+import 'fcm_token_service.dart';
+import 'local_notification_service.dart';
+import 'notification_deduplication_store.dart';
+import 'notification_diagnostics.dart';
 import 'notification_payload.dart';
 import 'notification_session_validator.dart';
-import 'notification_deduplication_store.dart';
-import 'local_notification_service.dart';
-import 'fcm_token_service.dart';
 
 enum NotificationHandlingResult {
   displayed,
@@ -33,8 +34,11 @@ class NotificationMessageHandler {
 
   Future<void> _queue = Future<void>.value();
 
-  Future<NotificationHandlingResult> handle(Map<String, dynamic> data) {
-    final next = _queue.then((_) => _handle(data));
+  Future<NotificationHandlingResult> handle(
+    Map<String, dynamic> data, {
+    NotificationTrace? trace,
+  }) {
+    final next = _queue.then((_) => _handle(data, trace));
 
     _queue = next.then<void>(
       (_) {},
@@ -44,69 +48,123 @@ class NotificationMessageHandler {
     return next;
   }
 
-  Future<NotificationHandlingResult> _handle(Map<String, dynamic> data) async {
+  Future<NotificationHandlingResult> _handle(
+    Map<String, dynamic> data,
+    NotificationTrace? trace,
+  ) async {
+    NotificationHandlingResult reject(
+      NotificationRejectReason reason,
+      NotificationHandlingResult result,
+    ) {
+      trace?.reject(reason);
+      return result;
+    }
+
+    Future<NotificationRejectReason?> validate(
+      NotificationPayload payload, {
+      NotificationTrace? initialTrace,
+    }) async {
+      return switch (await validator.validate(payload, trace: initialTrace)) {
+        NotificationValidation.allowed => null,
+        NotificationValidation.invalidSession =>
+          NotificationRejectReason.invalidSession,
+        NotificationValidation.preferencesDisabled =>
+          NotificationRejectReason.preferencesDisabled,
+        NotificationValidation.storageUnavailable =>
+          NotificationRejectReason.sessionStorageUnavailable,
+      };
+    }
+
+    var failure = NotificationRejectReason.permissionDenied;
     try {
       if (!localNotifications.isSupportedPlatform) {
-        return NotificationHandlingResult.unsupportedPlatform;
+        return reject(
+          NotificationRejectReason.unsupportedPlatform,
+          NotificationHandlingResult.unsupportedPlatform,
+        );
       }
 
       final payload = NotificationPayload.tryParse(data);
-
       if (payload == null) {
-        return NotificationHandlingResult.invalidPayload;
+        return reject(
+          NotificationRejectReason.invalidPayload,
+          NotificationHandlingResult.invalidPayload,
+        );
       }
+      trace?.stage(NotificationStage.payloadValidated);
 
-      if (!await validator.canDisplay(payload)) {
-        return NotificationHandlingResult.invalidSession;
+      var rejection = await validate(payload, initialTrace: trace);
+      if (rejection != null) {
+        return reject(rejection, NotificationHandlingResult.invalidSession);
       }
-
       if (!await tokens.hasPermission()) {
-        return NotificationHandlingResult.permissionDenied;
+        return reject(
+          NotificationRejectReason.permissionDenied,
+          NotificationHandlingResult.permissionDenied,
+        );
       }
-
+      failure = NotificationRejectReason.localInitializationFailed;
       await localNotifications.initialize();
-
-      if (!await validator.canDisplay(payload)) {
-        return NotificationHandlingResult.invalidSession;
+      rejection = await validate(payload);
+      if (rejection != null) {
+        return reject(rejection, NotificationHandlingResult.invalidSession);
       }
-
-      if (!await deduplication.claim(payload)) {
-        return NotificationHandlingResult.duplicate;
+      failure = NotificationRejectReason.deduplicationUnavailable;
+      final claim = await deduplication.claimResult(payload);
+      if (claim == NotificationClaim.unavailable) {
+        return reject(failure, NotificationHandlingResult.failed);
       }
+      if (claim == NotificationClaim.duplicate) {
+        return reject(
+          NotificationRejectReason.duplicate,
+          NotificationHandlingResult.duplicate,
+        );
+      }
+      trace?.stage(NotificationStage.dedupAccepted);
 
       // Recheck the session immediately before display.
-      if (!await validator.canDisplay(payload)) {
-        return NotificationHandlingResult.invalidSession;
+      rejection = await validate(payload);
+      if (rejection != null) {
+        return reject(rejection, NotificationHandlingResult.invalidSession);
       }
 
       bool? displayed;
+      failure = NotificationRejectReason.nativeOperationFailed;
       try {
         displayed = await showAuthorized(payload);
-      } catch (_) {
+      } catch (error) {
+        if (error is MissingPluginException) {
+          failure = NotificationRejectReason.nativePluginMissing;
+        }
         await localNotifications.cancel(payload);
         rethrow;
       }
       if (displayed == null) {
-        return NotificationHandlingResult.invalidSession;
+        return reject(
+          NotificationRejectReason.nativeGateRejected,
+          NotificationHandlingResult.invalidSession,
+        );
       }
-
       if (!displayed) {
-        return NotificationHandlingResult.failed;
+        return reject(
+          NotificationRejectReason.nativeDisplayUnavailable,
+          NotificationHandlingResult.failed,
+        );
       }
+      trace?.stage(NotificationStage.nativeGateAccepted);
 
-      // Remove the notification if authentication
-      // changed during the platform display operation.
-      if (!await validator.canDisplay(payload)) {
+      // Remove the notification if authentication changed during display.
+      failure = NotificationRejectReason.postDisplayCheckFailed;
+      rejection = await validate(payload);
+      if (rejection != null) {
         await localNotifications.cancel(payload);
-
-        return NotificationHandlingResult.invalidSession;
+        return reject(rejection, NotificationHandlingResult.invalidSession);
       }
 
+      trace?.stage(NotificationStage.displayed);
       return NotificationHandlingResult.displayed;
     } catch (_) {
-      debugPrint('Notification processing failed');
-
-      return NotificationHandlingResult.failed;
+      return reject(failure, NotificationHandlingResult.failed);
     }
   }
 }

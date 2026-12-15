@@ -7,10 +7,15 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Build;
 import android.service.notification.StatusBarNotification;
+import android.util.Log;
+
+import java.io.IOException;
+import java.security.GeneralSecurityException;
 
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.MethodChannel;
@@ -18,6 +23,7 @@ import io.flutter.plugin.common.MethodChannel;
 public final class NotificationGatePlugin implements FlutterPlugin {
     private static final String DATABASE = "duline_notification_authorization.db";
     private MethodChannel channel;
+    private MethodChannel secretChannel;
 
     @Override
     public void onAttachedToEngine(FlutterPluginBinding binding) {
@@ -32,9 +38,17 @@ public final class NotificationGatePlugin implements FlutterPlugin {
             try {
                 String userId = call.argument("userId");
                 String installationId = call.argument("installationId");
+                if ("cancelRevoked".equals(call.method)) {
+                    if (userId == null || installationId == null) {
+                        throw new IllegalArgumentException("Invalid notification authorization");
+                    }
+                    cancelForSession(context, userId, installationId, true);
+                    result.success(null);
+                    return;
+                }
                 if ("cancelDisabled".equals(call.method)) {
                     if (userId != null && installationId != null) {
-                        cancelDisabled(context, userId, installationId);
+                        cancelForSession(context, userId, installationId, false);
                     }
                     result.success(null);
                     return;
@@ -47,6 +61,7 @@ public final class NotificationGatePlugin implements FlutterPlugin {
                 String tag = call.argument("tag");
                 Integer id = call.argument("id");
                 if (userId == null || installationId == null || tag == null || id == null || type == null) {
+                    reject(context, "invalidNativeArguments");
                     result.success(null);
                     return;
                 }
@@ -57,7 +72,30 @@ public final class NotificationGatePlugin implements FlutterPlugin {
                     call.argument("channelDescription")
                 ));
             } catch (RuntimeException error) {
+                reject(context, "nativeOperationFailed");
                 result.error("notification_unavailable", "Notification operation unavailable", null);
+            }
+        });
+
+        // A caller may hold the SQLite write lock while sealing a new secret.
+        // Keep Keystore operations off the queue that waits on that lock.
+        secretChannel = new MethodChannel(
+            binding.getBinaryMessenger(),
+            "duline/notification_secret",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE,
+            binding.getBinaryMessenger().makeBackgroundTaskQueue()
+        );
+        secretChannel.setMethodCallHandler((call, result) -> {
+            boolean seal = "sealAuthorizationSecret".equals(call.method);
+            if (!seal && !"openAuthorizationSecret".equals(call.method)) {
+                result.notImplemented();
+                return;
+            }
+            try {
+                result.success(AuthorizationSecretVault.transform(seal,
+                    call.argument("installationId"), call.argument("scope"), call.argument("value")));
+            } catch (RuntimeException | GeneralSecurityException | IOException error) {
+                result.error("authorization_secret_unavailable", "Authorization secret unavailable", null);
             }
         });
     }
@@ -66,6 +104,8 @@ public final class NotificationGatePlugin implements FlutterPlugin {
     public void onDetachedFromEngine(FlutterPluginBinding binding) {
         channel.setMethodCallHandler(null);
         channel = null;
+        secretChannel.setMethodCallHandler(null);
+        secretChannel = null;
     }
 
     private static Boolean show(
@@ -74,16 +114,19 @@ public final class NotificationGatePlugin implements FlutterPlugin {
     ) {
         String preference = preferenceColumn(type);
         if (preference == null || !isSessionNotificationTag(tag, tagPrefix(userId, installationId))) {
+            reject(context, "invalidNativeTypeOrTag");
             return null;
         }
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
+            reject(context, "androidNotificationsDisabled");
             return false;
         }
         int icon = context.getResources().getIdentifier(
             "ic_stat_duline", "drawable", context.getPackageName()
         );
         if (icon == 0) {
+            reject(context, "notificationIconMissing");
             return false;
         }
         Notification.Builder builder;
@@ -94,6 +137,11 @@ public final class NotificationGatePlugin implements FlutterPlugin {
             channel.setDescription(channelDescription);
             channel.enableVibration(true);
             manager.createNotificationChannel(channel);
+            NotificationChannel actualChannel = manager.getNotificationChannel(channelId);
+            if (actualChannel == null || actualChannel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                reject(context, "androidChannelUnavailableOrBlocked");
+                return false;
+            }
             builder = new Notification.Builder(context, channelId);
         } else {
             builder = new Notification.Builder(context)
@@ -133,6 +181,7 @@ public final class NotificationGatePlugin implements FlutterPlugin {
                         new String[] {userId, installationId}
                 )) {
                     if (!cursor.moveToFirst() || !hasCredentials(context, userId)) {
+                        reject(context, "nativeSessionOrPreferencesRejected");
                         return null;
                     }
                 }
@@ -153,7 +202,15 @@ public final class NotificationGatePlugin implements FlutterPlugin {
         }
     }
 
-    private static void cancelDisabled(Context context, String userId, String installationId) {
+    private static void reject(Context context, String reason) {
+        if ((context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            Log.d("DulineNotification", "DULINE_NOTIFICATION stage=NOTIFICATION_REJECTED source=native reason=" + reason);
+        }
+    }
+
+    private static void cancelForSession(
+        Context context, String userId, String installationId, boolean revoked
+    ) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         String prefix = tagPrefix(userId, installationId);
         try (SQLiteDatabase db = SQLiteDatabase.openDatabase(
@@ -162,14 +219,20 @@ public final class NotificationGatePlugin implements FlutterPlugin {
             // Use the display lock so a pre-opt-out post cannot escape cancellation.
             db.beginTransaction();
             try {
-                try (Cursor cursor = db.rawQuery(
-                        "SELECT 1 FROM notification_authorization a "
-                            + "JOIN notification_preferences p ON p.user_id = a.user_id "
-                            + "WHERE a.slot = 1 AND a.active = 1 AND a.user_id = ? "
-                            + "AND a.installation_id = ? AND p.master = 0",
-                        new String[] {userId, installationId}
-                )) {
-                    if (!cursor.moveToFirst() || !hasCredentials(context, userId)) {
+                String query = revoked
+                    ? "SELECT 1 FROM pending_notification_revocations r "
+                        + "WHERE r.user_id = ? AND r.installation_id = ? "
+                        + "AND NOT EXISTS (SELECT 1 FROM notification_authorization a "
+                        + "LEFT JOIN notification_preferences p ON p.user_id = a.user_id "
+                        + "WHERE a.slot = 1 AND a.active = 1 AND a.user_id = r.user_id "
+                        + "AND a.installation_id = r.installation_id AND COALESCE(p.master, 1) = 1)"
+                    : "SELECT 1 FROM notification_authorization a "
+                        + "JOIN notification_preferences p ON p.user_id = a.user_id "
+                        + "WHERE a.slot = 1 AND a.active = 1 AND a.user_id = ? "
+                        + "AND a.installation_id = ? AND p.master = 0";
+                try (Cursor cursor = db.rawQuery(query, new String[] {userId, installationId})) {
+                    if (!cursor.moveToFirst() || (!revoked && !hasCredentials(context, userId))) {
+                        if (revoked) throw new IllegalStateException("Revocation is not authorized");
                         return;
                     }
                 }

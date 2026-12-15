@@ -48,6 +48,35 @@ class NotificationCleanupApi {
     }
   }
 
+  Future<bool> revokeAuthorization({
+    required String installationId,
+    required String revocationSecret,
+  }) async {
+    try {
+      final request =
+          http.Request(
+              'POST',
+              Uri.parse('$apiBaseUrl/api/devices/authorizations/revoke'),
+            )
+            ..followRedirects = false
+            ..headers.addAll({
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            })
+            ..body = jsonEncode({
+              'installationId': installationId,
+              'revocationSecret': revocationSecret,
+            });
+      final response = await _client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 5));
+      return response.statusCode == 204;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void dispose() {
     if (_ownsClient) {
       _client.close();

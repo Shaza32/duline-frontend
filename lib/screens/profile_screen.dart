@@ -450,21 +450,7 @@ class ProfileScreen extends StatelessWidget {
         !auth.isCurrentSession(generation))
       return;
 
-    // Capture navigation before logout removes the authenticated subtree.
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final route = ModalRoute.of(context);
-
-    // Logout invalidates the session synchronously, incrementing its generation.
-    final logoutGeneration = generation + 1;
     await auth.logout(clearAvatar: false);
-
-    // Never redirect a newer session after asynchronous cleanup.
-    if (!navigator.mounted ||
-        auth.sessionGeneration != logoutGeneration ||
-        auth.isLoggedIn ||
-        route?.isCurrent != true)
-      return;
-    navigator.pushNamedAndRemoveUntil('/login', (_) => false);
   }
 
   void _showLanguageDialog(BuildContext context) {

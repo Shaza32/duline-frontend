@@ -56,17 +56,7 @@ class AppNavbar extends StatelessWidget implements PreferredSizeWidget {
                 Navigator.pushNamed(context, '/profile');
                 break;
               case 'logout':
-                final generation = auth.sessionGeneration;
                 await auth.logout();
-                if (!context.mounted ||
-                    auth.isLoggedIn ||
-                    auth.sessionGeneration != generation + 1)
-                  return;
-                Navigator.pushNamedAndRemoveUntil(
-                  context,
-                  '/login',
-                  (r) => false,
-                );
                 break;
             }
           },

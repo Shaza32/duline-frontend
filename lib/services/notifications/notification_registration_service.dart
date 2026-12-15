@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../state/auth_state.dart';
 import 'fcm_token_service.dart';
 import 'notification_api.dart';
+import 'notification_authorization_secret.dart';
 import 'notification_cleanup_api.dart';
 import 'notification_session.dart';
 import 'notification_session_store.dart';
@@ -85,9 +86,15 @@ class NotificationRegistrationService {
   }
 
   Future<bool> _canRegister(NotificationSession session) async {
-    if (!_isCurrentSession(session.userId, session.generation)) return false;
-    return await store.canRegister(session) &&
-        _isCurrentSession(session.userId, session.generation);
+    if (!_isCurrentSession(session.userId, session.generation)) {
+      return false;
+    }
+    final allowed = await store.canRegister(session);
+    if (!allowed) return false;
+    if (!_isCurrentSession(session.userId, session.generation)) {
+      return false;
+    }
+    return true;
   }
 
   Future<bool> _prepareEnabledToken(NotificationSession session) async {
@@ -105,8 +112,12 @@ class NotificationRegistrationService {
     } on _RegistrationNeedsRefresh catch (pending) {
       // Refresh can persist authentication or log out. Both may wait for
       // notification cleanup, so release the registration queue first.
-      if (!await pending.canRefresh()) return;
-      if (!await pending.challenge.refresh()) throw pending.challenge;
+      if (!await pending.canRefresh()) {
+        return;
+      }
+      if (!await pending.challenge.refresh()) {
+        throw pending.challenge;
+      }
 
       try {
         await _serialize(pending.retry);
@@ -127,12 +138,16 @@ class NotificationRegistrationService {
     }
     final request = ++_lastRegistrationRequest;
     try {
-      await api.register(
-        installationId: session.installationId,
-        fcmToken: token,
-        platform: platform,
-        language: language,
-      );
+      if (NotificationAuthorizationSecret.isManaged(session.installationId)) {
+        await _sendManagedRegistration(session, token, language);
+      } else {
+        await api.register(
+          installationId: session.installationId,
+          fcmToken: token,
+          platform: platform,
+          language: language,
+        );
+      }
     } on NotificationRegistrationUnauthorized catch (challenge) {
       throw _RegistrationNeedsRefresh(
         challenge,
@@ -165,6 +180,40 @@ class NotificationRegistrationService {
         },
       );
     }
+  }
+
+  Future<void> _sendManagedRegistration(
+    NotificationSession session,
+    String token,
+    String language,
+  ) async {
+    final secret = await store.reservationSecret(session);
+    if (!await _canRegister(session)) return;
+    // Require a fresh managed handshake before using the shared register route.
+    // Older servers can ignore the revision field in that route.
+    await api.reserveAuthorization(
+      installationId: session.installationId,
+      revocationSecret: secret,
+    );
+    if (!await _canRegister(session)) return;
+    // The FCM token can rotate while the reservation request is in flight.
+    final currentToken = await tokens.getToken().timeout(tokenOperationTimeout);
+    if (currentToken != token) {
+      return;
+    }
+    if (!await _canRegister(session)) return;
+    final revision = await store.nextRegistrationRevision(
+      session,
+      isCurrent: () => _isCurrentSession(session.userId, session.generation),
+    );
+    if (revision == null || !await _canRegister(session)) return;
+    await api.registerManaged(
+      installationId: session.installationId,
+      fcmToken: token,
+      platform: platform,
+      language: language,
+      revision: revision,
+    );
   }
 
   Future<void> _registerToken(
@@ -237,7 +286,9 @@ class NotificationRegistrationService {
 
       // Local policy has already committed. This raw request is best effort
       // and never refreshes JWT or waits for logout from inside this queue.
-      await api.unregister(installationId: session.installationId);
+      if (!NotificationAuthorizationSecret.isManaged(session.installationId)) {
+        await api.unregister(installationId: session.installationId);
+      }
     });
   }
 
@@ -378,6 +429,19 @@ class NotificationRegistrationService {
         } catch (_) {
           debugPrint('Previous notification installation unavailable');
         }
+      }
+
+      if (previousSession != null &&
+          NotificationAuthorizationSecret.isManaged(
+            previousSession.installationId,
+          )) {
+        // Durable revocation is independent of the authentication queue.
+        try {
+          await tokens.disableAutoInit().timeout(tokenOperationTimeout);
+        } catch (_) {
+          debugPrint('FCM auto initialization cleanup failed');
+        }
+        return;
       }
 
       try {

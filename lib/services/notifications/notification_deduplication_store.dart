@@ -2,6 +2,8 @@ import 'package:sqflite/sqflite.dart';
 
 import 'notification_payload.dart';
 
+enum NotificationClaim { accepted, duplicate, unavailable }
+
 class NotificationDeduplicationStore {
   static const databaseName = 'duline_notifications.db';
   static const tableName = 'processed_notifications';
@@ -72,7 +74,10 @@ class NotificationDeduplicationStore {
     }
   }
 
-  Future<bool> claim(NotificationPayload payload) async {
+  Future<bool> claim(NotificationPayload payload) async =>
+      await claimResult(payload) == NotificationClaim.accepted;
+
+  Future<NotificationClaim> claimResult(NotificationPayload payload) async {
     try {
       final db = await _database();
 
@@ -112,7 +117,7 @@ class NotificationDeduplicationStore {
         final inserted = result.single['affected'] == 1;
 
         if (!inserted) {
-          return false;
+          return NotificationClaim.duplicate;
         }
 
         // Keep only the most recent records.
@@ -129,11 +134,11 @@ class NotificationDeduplicationStore {
           [maxEntries],
         );
 
-        return true;
+        return NotificationClaim.accepted;
       });
     } catch (_) {
       // Fail closed when persistent storage is unavailable.
-      return false;
+      return NotificationClaim.unavailable;
     }
   }
 

@@ -147,6 +147,33 @@ void main() {
     },
   );
 
+  test(
+    'revocation cancels only the exact old account and authorization',
+    () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('duline/notification_gate');
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final retired = 'auth-v1:${'a' * 64}';
+      await service.cancelRevokedNotifications(
+        userId: '100',
+        installationId: retired,
+      );
+      expect(calls.single.method, 'cancelRevoked');
+      expect(calls.single.arguments, {
+        'userId': '100',
+        'installationId': retired,
+      });
+      expect(plugin.cancelAllCount, 0);
+    },
+  );
+
   test('initializes Android notification service', () async {
     await service.initialize();
 

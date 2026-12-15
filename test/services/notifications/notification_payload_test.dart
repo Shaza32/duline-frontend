@@ -126,8 +126,31 @@ void main() {
   test('accepts all supported notification types', () {
     for (final type in NotificationPayload.supportedTypes) {
       final data = validPayload()..['type'] = type;
+      if (type == 'NEW_MEMBER') data.remove('taskId');
 
       expect(NotificationPayload.tryParse(data), isNotNull);
     }
+  });
+
+  test(
+    'membership payloads omit task identity and preserve group identity',
+    () {
+      final data = validPayload()
+        ..['type'] = 'NEW_MEMBER'
+        ..remove('taskId');
+      final payload = NotificationPayload.tryParse(data)!;
+      expect(payload.taskId, isNull);
+      expect(payload.groupId, '20');
+      expect(NotificationPayload.tryParse({...data, 'taskId': '30'}), isNull);
+      expect(NotificationPayload.tryParse({...data, 'taskId': null}), isNull);
+      expect(NotificationPayload.tryParse(data..remove('groupId')), isNull);
+    },
+  );
+
+  test('task events still require their task identity', () {
+    expect(
+      NotificationPayload.tryParse(validPayload()..remove('taskId')),
+      isNull,
+    );
   });
 }

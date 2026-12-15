@@ -57,6 +57,7 @@ class AppStrings {
   final String noAccount;
   final String createNest;
   final String loginInvalidCredentials;
+  final String loginFailed;
 
   // ===== Forgot password =====
   final String forgotPasswordHint;
@@ -246,6 +247,7 @@ class AppStrings {
     required this.noAccount,
     required this.createNest,
     required this.loginInvalidCredentials,
+    required this.loginFailed,
 
     // Forgot password
     required this.forgotPasswordHint,
@@ -417,6 +419,7 @@ class AppStrings {
     String? noAccount,
     String? createNest,
     String? loginInvalidCredentials,
+    String? loginFailed,
     String? forgotPasswordHint,
     String? sendCodeBtn,
     String? failedToSendCode,
@@ -560,6 +563,7 @@ class AppStrings {
       noAccount: noAccount ?? this.noAccount,
       createNest: createNest ?? this.createNest,
       loginInvalidCredentials: loginInvalidCredentials ?? this.loginInvalidCredentials,
+      loginFailed: loginFailed ?? this.loginFailed,
       forgotPasswordHint: forgotPasswordHint ?? this.forgotPasswordHint,
       sendCodeBtn: sendCodeBtn ?? this.sendCodeBtn,
       failedToSendCode: failedToSendCode ?? this.failedToSendCode,
@@ -723,6 +727,7 @@ const AppStrings _enStrings = AppStrings(
   noAccount: "Don't have an account? ",
   createNest: 'Create an account',
   loginInvalidCredentials: 'Invalid email or password',
+  loginFailed: 'Could not sign in. Please try again.',
 
   // Forgot password
   forgotPasswordHint: 'Enter your email to receive a verification code',
@@ -905,6 +910,7 @@ final AppStrings _deStrings = _enStrings.copyWith(
   noAccount: 'Kein Konto? ',
   createNest: 'Konto erstellen',
   loginInvalidCredentials: 'E-Mail oder Passwort falsch',
+  loginFailed: 'Anmeldung fehlgeschlagen. Bitte erneut versuchen.',
 
   forgotPasswordHint: 'Gib deine E-Mail ein, um einen Code zu erhalten',
   sendCodeBtn: 'CODE SENDEN →',
@@ -1078,6 +1084,7 @@ final AppStrings _arStrings = _enStrings.copyWith(
   noAccount: 'ما عندك حساب؟ ',
   createNest: 'إنشاء حساب',
   loginInvalidCredentials: 'البريد أو كلمة المرور غير صحيحة',
+  loginFailed: 'تعذّر تسجيل الدخول. حاول مرة أخرى.',
 
   forgotPasswordHint: 'أدخلي بريدك لاستلام رمز التحقق',
   sendCodeBtn: 'إرسال الرمز →',

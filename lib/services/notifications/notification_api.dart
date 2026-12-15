@@ -21,6 +21,53 @@ class NotificationApi {
     required String fcmToken,
     required String platform,
     required String language,
+  }) => _register(
+    installationId: installationId,
+    fcmToken: fcmToken,
+    platform: platform,
+    language: language,
+  );
+
+  Future<void> registerManaged({
+    required String installationId,
+    required String fcmToken,
+    required String platform,
+    required String language,
+    required int revision,
+  }) => _register(
+    installationId: installationId,
+    fcmToken: fcmToken,
+    platform: platform,
+    language: language,
+    revision: revision,
+  );
+
+  Future<void> reserveAuthorization({
+    required String installationId,
+    required String revocationSecret,
+  }) => _sendRegistrationRequest('/api/devices/authorizations/reserve', {
+    'installationId': installationId,
+    'revocationSecret': revocationSecret,
+  }, registration: false);
+
+  Future<void> _register({
+    required String installationId,
+    required String fcmToken,
+    required String platform,
+    required String language,
+    int? revision,
+  }) => _sendRegistrationRequest('/api/devices/register', {
+    'installationId': installationId,
+    'fcmToken': fcmToken,
+    'platform': platform,
+    'language': language,
+    if (revision != null) 'revision': revision,
+  });
+
+  Future<void> _sendRegistrationRequest(
+    String path,
+    Map<String, Object> body, {
+    bool registration = true,
   }) async {
     final auth = api.auth;
     final generation = auth.sessionGeneration;
@@ -30,15 +77,7 @@ class NotificationApi {
       throw StateError('No active notification session');
     }
 
-    final response = await api.postWithoutAutoLogout(
-      '/api/devices/register',
-      body: {
-        'installationId': installationId,
-        'fcmToken': fcmToken,
-        'platform': platform,
-        'language': language,
-      },
-    );
+    final response = await api.postWithoutAutoLogout(path, body: body);
 
     if (!auth.isCurrentSession(generation)) {
       throw StateError('Authentication session changed');
@@ -53,7 +92,7 @@ class NotificationApi {
       );
     }
 
-    if (response.statusCode == 409) {
+    if (registration && response.statusCode == 409) {
       throw const NotificationRegistrationConflict();
     }
 

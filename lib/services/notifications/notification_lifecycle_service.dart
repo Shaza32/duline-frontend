@@ -9,6 +9,7 @@ import '../../state/global_state.dart';
 import 'fcm_token_service.dart';
 import 'local_notification_service.dart';
 import 'notification_registration_service.dart';
+import 'notification_revocation_service.dart';
 import 'notification_session_store.dart';
 
 class NotificationLifecycleService with WidgetsBindingObserver {
@@ -18,6 +19,7 @@ class NotificationLifecycleService with WidgetsBindingObserver {
   final NotificationRegistrationService registration;
   final NotificationSessionStore store;
   final LocalNotificationService localNotifications;
+  final NotificationRevocationService? revocations;
 
   StreamSubscription<String>? _tokenSubscription;
 
@@ -38,6 +40,7 @@ class NotificationLifecycleService with WidgetsBindingObserver {
     required this.registration,
     required this.store,
     required this.localNotifications,
+    this.revocations,
   });
 
   bool get isSupportedPlatform =>
@@ -71,6 +74,7 @@ class NotificationLifecycleService with WidgetsBindingObserver {
       },
     );
 
+    revocations?.resume();
     _onStateChanged();
   }
 
@@ -99,7 +103,11 @@ class NotificationLifecycleService with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      revocations?.resume();
       _scheduleSync();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      revocations?.pause();
     }
   }
 
@@ -108,6 +116,7 @@ class NotificationLifecycleService with WidgetsBindingObserver {
     final userId = auth.userId;
     if (userId == null || !auth.isCurrentSession(generation)) return;
 
+    revocations?.kick();
     if (!enabled) await _cancelDisabled(userId, generation);
     if (auth.isCurrentSession(generation)) _scheduleSync();
   }
@@ -136,11 +145,9 @@ class NotificationLifecycleService with WidgetsBindingObserver {
     if (!_started || !auth.isLoggedIn) return;
 
     _syncPending = true;
-
     if (_syncRunning) return;
 
     _syncRunning = true;
-
     unawaited(_drain());
   }
 
@@ -148,11 +155,10 @@ class NotificationLifecycleService with WidgetsBindingObserver {
     try {
       while (_started && _syncPending) {
         _syncPending = false;
-
         try {
           await _synchronize();
         } catch (_) {
-          debugPrint('Notification registration sync failed');
+          if (kDebugMode) debugPrint('Notification registration sync failed');
         }
       }
     } finally {
@@ -168,12 +174,18 @@ class NotificationLifecycleService with WidgetsBindingObserver {
     }
 
     final userId = auth.userId;
-    if (userId == null) return;
+    if (userId == null) {
+      return;
+    }
     final preferences = await store.readPreferences(userId);
-    if (!_started || !auth.isCurrentSession(generation)) return;
+    if (!_started || !auth.isCurrentSession(generation)) {
+      return;
+    }
     if (!preferences.pushEnabled) {
       await _cancelDisabled(userId, generation);
-      if (!_started || !auth.isCurrentSession(generation)) return;
+      if (!_started || !auth.isCurrentSession(generation)) {
+        return;
+      }
       await registration.unregisterDisabledSession();
       return;
     }
@@ -208,6 +220,7 @@ class NotificationLifecycleService with WidgetsBindingObserver {
 
     _started = false;
     _syncPending = false;
+    revocations?.pause();
 
     auth.removeListener(_onStateChanged);
     global.removeListener(_onStateChanged);

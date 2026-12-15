@@ -1,11 +1,10 @@
 import 'dart:async';
 
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
-import '../../firebase_options.dart';
+import '../firebase_environment.dart';
 import '../../state/auth_state.dart';
 
 import 'fcm_token_service.dart';
@@ -13,6 +12,7 @@ import 'local_notification_service.dart';
 import 'notification_session_store.dart';
 import 'notification_session_validator.dart';
 import 'notification_deduplication_store.dart';
+import 'notification_diagnostics.dart';
 import 'notification_message_handler.dart';
 
 NotificationMessageHandler createNotificationHandler({
@@ -42,30 +42,26 @@ NotificationMessageHandler createNotificationHandler({
 // Firebase invokes this entry point in a background isolate.
 @pragma('vm:entry-point')
 Future<void> firebaseBackgroundMessageHandler(RemoteMessage message) async {
-  WidgetsFlutterBinding.ensureInitialized();
-
+  const trace = NotificationTrace(NotificationSource.background);
+  trace.stage(NotificationStage.received);
   try {
+    WidgetsFlutterBinding.ensureInitialized();
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      trace.reject(NotificationRejectReason.unsupportedPlatform);
       return;
     }
-
-    if (Firebase.apps.isEmpty) {
-      await Firebase.initializeApp(
-        options: DefaultFirebaseOptions.currentPlatform,
-      );
-    }
-
-    // Only the approved data-only schema is accepted.
     if (message.notification != null) {
+      trace.reject(NotificationRejectReason.nonDataMessage);
       return;
     }
-
-    final handler = createNotificationHandler();
-
-    await handler.handle(message.data);
+    await initializeDulineFirebase();
   } catch (_) {
-    debugPrint('Background notification processing failed');
+    trace.reject(NotificationRejectReason.firebaseInitializationFailed);
+    return;
   }
+
+  final handler = createNotificationHandler();
+  await handler.handle(message.data, trace: trace);
 }
 
 class FirebaseNotificationHandler {
@@ -84,14 +80,19 @@ class FirebaseNotificationHandler {
 
     _subscription = FirebaseMessaging.onMessage.listen(
       (message) async {
+        const trace = NotificationTrace(NotificationSource.foreground);
+        trace.stage(NotificationStage.received);
         if (message.notification != null) {
+          trace.reject(NotificationRejectReason.nonDataMessage);
           return;
         }
 
-        await handler.handle(message.data);
+        await handler.handle(message.data, trace: trace);
       },
       onError: (Object error, StackTrace stackTrace) {
-        debugPrint('Foreground notification stream failed');
+        const NotificationTrace(
+          NotificationSource.foreground,
+        ).reject(NotificationRejectReason.fcmStreamFailed);
       },
     );
   }

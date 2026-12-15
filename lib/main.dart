@@ -1,12 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
-import 'firebase_options.dart';
+import 'services/config.dart';
+import 'services/firebase_environment.dart';
 import 'localization/app_strings.dart';
 
 import 'screens/auth/login_screen.dart';
@@ -23,6 +25,8 @@ import 'services/firebase_auth_service.dart';
 
 import 'services/notifications/fcm_token_service.dart';
 import 'services/notifications/notification_api.dart';
+import 'services/notifications/notification_authorization_secret.dart';
+import 'services/notifications/notification_revocation_service.dart';
 import 'services/notifications/notification_cleanup_api.dart';
 import 'services/notifications/notification_session_store.dart';
 import 'services/notifications/notification_registration_service.dart';
@@ -33,7 +37,7 @@ import 'services/notifications/notification_lifecycle_service.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await initializeDulineFirebase();
 
   // Shared authentication and API services.
   final auth = AuthState();
@@ -50,11 +54,19 @@ Future<void> main() async {
 
   final notificationTokens = FcmTokenService();
 
-  final notificationStore = NotificationSessionStore();
+  final notificationStore = NotificationSessionStore(
+    createManagedAuthorizations: managedNotificationAuthorizations,
+    secretVault: NotificationSecretVault(scope: apiBaseUrl),
+  );
 
   final notificationCleanupApi = NotificationCleanupApi();
 
   final localNotifications = LocalNotificationService();
+  final revocations = NotificationRevocationService(
+    store: notificationStore,
+    api: notificationCleanupApi,
+    localNotifications: localNotifications,
+  );
 
   final notificationRegistration = NotificationRegistrationService(
     auth: auth,
@@ -79,25 +91,12 @@ Future<void> main() async {
   // Remove notifications and device registration
   // during logout and account switching.
   auth.configureNotificationCleanup((userId, accessToken) async {
-    try {
-      await localNotifications.cancelAll();
-    } catch (_) {
-      debugPrint('Local notification cleanup failed');
-    }
-
-    try {
-      await notificationRegistration.cleanupPreviousSession(
-        userId: userId,
-        accessToken: accessToken,
-        cleanupApi: notificationCleanupApi,
-      );
-    } finally {
-      try {
-        await localNotifications.cancelAll();
-      } catch (_) {
-        debugPrint('Final local notification cleanup failed');
-      }
-    }
+    revocations.kick();
+    await notificationRegistration.cleanupPreviousSession(
+      userId: userId,
+      accessToken: accessToken,
+      cleanupApi: notificationCleanupApi,
+    );
   });
 
   // Configure Firebase notification handling.
@@ -138,6 +137,7 @@ Future<void> main() async {
               registration: notificationRegistration,
               store: notificationStore,
               localNotifications: localNotifications,
+              revocations: revocations,
             );
 
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -192,10 +192,21 @@ Future<void> main() async {
       child: const FamilyApp(),
     ),
   );
+
+  // A slow or unreachable backend must not delay the first Flutter frame.
+  unawaited(apiClient.validateRestoredSession());
 }
 
-class FamilyApp extends StatelessWidget {
+class FamilyApp extends StatefulWidget {
   const FamilyApp({super.key});
+
+  @override
+  State<FamilyApp> createState() => _FamilyAppState();
+}
+
+class _FamilyAppState extends State<FamilyApp> {
+  int? _navigatorSession;
+  GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
   Locale _localeFrom(AppLang lang) {
     switch (lang) {
@@ -213,11 +224,21 @@ class FamilyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final session = context.select<AuthState, int?>(
+      (auth) => auth.isLoggedIn ? auth.sessionGeneration : null,
+    );
+    if (_navigatorSession != session) {
+      // A new session gets a new route stack, including routes above MainShell.
+      _navigatorSession = session;
+      _navigatorKey = GlobalKey<NavigatorState>();
+    }
+
     return Consumer<GlobalState>(
       builder: (_, gs, __) {
         final locale = _localeFrom(gs.currentLang);
 
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           debugShowCheckedModeBanner: false,
           title: 'DULINE',
 
@@ -236,17 +257,18 @@ class FamilyApp extends StatelessWidget {
           initialRoute: '/',
 
           routes: {
-            '/': (context) {
-              final auth = context.read<AuthState>();
-
-              return auth.isLoggedIn ? const MainShell() : const LoginScreen();
-            },
-
-            '/login': (_) => const LoginScreen(),
-            '/register': (_) => const RegisterScreen(),
-            '/setup': (_) => const MainShell(),
-            '/home': (_) => const MainShell(),
-            '/profile': (_) => const ProfileScreen(),
+            '/': (_) =>
+                session == null ? const LoginScreen() : const MainShell(),
+            '/login': (_) =>
+                session == null ? const LoginScreen() : const MainShell(),
+            '/register': (_) =>
+                session == null ? const RegisterScreen() : const MainShell(),
+            '/setup': (_) =>
+                session == null ? const LoginScreen() : const MainShell(),
+            '/home': (_) =>
+                session == null ? const LoginScreen() : const MainShell(),
+            '/profile': (_) =>
+                session == null ? const LoginScreen() : const ProfileScreen(),
           },
         );
       },

@@ -1,4 +1,5 @@
 // lib/services/auth_api.dart
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/group_summary.dart';
@@ -52,6 +53,17 @@ class AuthRefreshException implements Exception {
   String toString() => 'Token refresh failed (HTTP $statusCode)';
 }
 
+class AuthLoginException implements Exception {
+  final int statusCode;
+
+  const AuthLoginException(this.statusCode);
+
+  bool get isInvalidCredentials => statusCode == 401;
+
+  @override
+  String toString() => 'Login failed (HTTP $statusCode)';
+}
+
 class AuthApi {
   // ✅ حطي هاد هون (قبل register)
   static String _extractMsg(String body) {
@@ -94,17 +106,20 @@ class AuthApi {
     required String password,
   }) async {
     final url = Uri.parse('$apiBaseUrl/api/auth/login');
-
-    final res = await http.post(
-      url,
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'email': email, 'password': password}),
-    );
-
-    if (res.statusCode == 200) {
-      return AuthResult.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    final request = http.Request('POST', url)
+      ..headers['Content-Type'] = 'application/json; charset=utf-8'
+      ..body = jsonEncode({'email': email, 'password': password});
+    final client = http.Client();
+    try {
+      final stream = await client.send(request);
+      final res = await http.Response.fromStream(stream);
+      if (res.statusCode != 200) throw AuthLoginException(res.statusCode);
+      return AuthResult.fromJson(
+        jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>,
+      );
+    } finally {
+      client.close();
     }
-    throw Exception(_extractMsg(res.body));
   }
 
   // ✅ نفس الاسم اللي ApiClient عم يناديه

@@ -205,6 +205,7 @@ void main() {
     );
 
     expect(await invalid.claim(payload()), isFalse);
+    expect(await invalid.claimResult(payload()), NotificationClaim.unavailable);
   });
 
   test('rejects claim when database writes fail', () async {
@@ -221,5 +222,9 @@ void main() {
     """);
 
     expect(await store.claim(payload(id: '2')), isFalse);
+    expect(
+      await store.claimResult(payload(id: '2')),
+      NotificationClaim.unavailable,
+    );
   });
 }

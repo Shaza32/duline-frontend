@@ -3,7 +3,7 @@ class NotificationPayload {
   final String recipientUserId;
   final String installationId;
   final String groupId;
-  final String taskId;
+  final String? taskId;
   final String type;
   final String title;
   final String body;
@@ -100,7 +100,6 @@ class NotificationPayload {
         recipientUserId == null ||
         installationId == null ||
         groupId == null ||
-        taskId == null ||
         type == null ||
         title == null ||
         body == null) {
@@ -108,6 +107,9 @@ class NotificationPayload {
     }
 
     if (!supportedTypes.contains(type)) {
+      return null;
+    }
+    if (type == 'NEW_MEMBER' ? data.containsKey('taskId') : taskId == null) {
       return null;
     }
 

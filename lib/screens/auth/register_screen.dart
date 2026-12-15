@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 
 import '../../services/auth_api.dart';
 import '../../state/auth_state.dart';
-import '../main_shell.dart';
 
 import '../../localization/strings_ext.dart';
 
@@ -49,6 +48,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
     try {
       final authState = context.read<AuthState>();
+      final generation = authState.sessionGeneration;
 
       final code = _familyCodeCtrl.text.trim();
       final familyName = _familyNameCtrl.text.trim();
@@ -69,6 +69,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
         familyName: familyName.isEmpty ? null : familyName,
       );
 
+      if (!mounted || authState.sessionGeneration != generation) return;
+
       await authState.setUser(
         id: result.userId.toString(),
         email: result.email,
@@ -78,12 +80,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
         groups: result.groups,
         avatarUrl: result.avatarUrl,
       );
-
-      if (!mounted) return;
-
-      Navigator.of(
-        context,
-      ).pushReplacement(MaterialPageRoute(builder: (_) => const MainShell()));
     } catch (e) {
       if (!mounted) return;
 

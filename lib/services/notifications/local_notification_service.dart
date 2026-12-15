@@ -97,6 +97,18 @@ class LocalNotificationService {
     });
   }
 
+  Future<void> cancelRevokedNotifications({
+    required String userId,
+    required String installationId,
+  }) async {
+    if (!isSupportedPlatform) return;
+    const channel = MethodChannel('duline/notification_gate');
+    await channel.invokeMethod<void>('cancelRevoked', {
+      'userId': userId,
+      'installationId': installationId,
+    });
+  }
+
   Future<bool> show(NotificationPayload payload) async {
     if (!isSupportedPlatform) return false;
 

@@ -83,6 +83,34 @@ class FakeNotificationApi extends Fake implements NotificationApi {
   }
 }
 
+class _ManagedApi extends FakeNotificationApi {
+  Future<void> Function()? onReserve;
+  final revisions = <int>[];
+  final sentTokens = <String>[];
+  int reservations = 0;
+
+  @override
+  Future<void> reserveAuthorization({
+    required String installationId,
+    required String revocationSecret,
+  }) async {
+    reservations++;
+    await onReserve?.call();
+  }
+
+  @override
+  Future<void> registerManaged({
+    required String installationId,
+    required String fcmToken,
+    required String platform,
+    required String language,
+    required int revision,
+  }) async {
+    revisions.add(revision);
+    sentTokens.add(fcmToken);
+  }
+}
+
 class _LegacyPreferences extends Fake implements SharedPreferencesAsync {
   final _keys = {NotificationRegistrationService.legacySessionKey};
   bool get present => _keys.isNotEmpty;
@@ -138,6 +166,17 @@ class FakeSessionStore extends Fake implements NotificationSessionStore {
       current?.installationId == session.installationId;
 
   NotificationSession? current;
+  int revision = 0;
+
+  @override
+  Future<String> reservationSecret(NotificationSession session) async =>
+      '00' * 32;
+
+  @override
+  Future<int?> nextRegistrationRevision(
+    NotificationSession session, {
+    required bool Function() isCurrent,
+  }) async => isCurrent() && await canRegister(session) ? ++revision : null;
 
   @override
   Future<NotificationSession?> restore({
@@ -267,6 +306,142 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
     auth.dispose();
   });
+
+  NotificationRegistrationService managed(_ManagedApi api) {
+    store.current = NotificationSession(
+      userId: '100',
+      installationId: 'auth-v1:${'a' * 64}',
+      generation: auth.sessionGeneration,
+    );
+    return NotificationRegistrationService(
+      auth: auth,
+      api: api,
+      tokens: tokens,
+      store: store,
+    );
+  }
+
+  test(
+    'managed registration uses monotonic revisions across concurrent attempts',
+    () async {
+      final managedApi = _ManagedApi();
+      final registration = managed(managedApi);
+      await Future.wait([
+        registration.registerCurrentSession(language: 'en'),
+        registration.registerCurrentSession(language: 'de'),
+      ]);
+      expect(managedApi.reservations, 2);
+      expect(managedApi.revisions, [1, 2]);
+      expect(managedApi.registrations, isEmpty);
+    },
+  );
+
+  test(
+    'FCM rotation during reservation avoids sending the old token',
+    () async {
+      final managedApi = _ManagedApi()
+        ..onReserve = () async {
+          tokens.token = 'new-token';
+        };
+      final registration = managed(managedApi);
+      await registration.registerCurrentSession(language: 'en');
+      expect(managedApi.revisions, isEmpty);
+      await registration.registerCurrentSession(language: 'en');
+      expect(managedApi.sentTokens, ['new-token']);
+    },
+  );
+
+  test(
+    'reservation response after logout cannot register the retired authorization',
+    () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final managedApi = _ManagedApi()
+        ..onReserve = () async {
+          started.complete();
+          await release.future;
+        };
+      final registration = managed(managedApi);
+      final attempting = registration.registerCurrentSession(language: 'en');
+      await started.future;
+      await auth.logout();
+      release.complete();
+      await attempting;
+      expect(managedApi.revisions, isEmpty);
+      expect(managedApi.registrations, isEmpty);
+    },
+  );
+
+  test(
+    'managed reservation failure does not fall back to legacy registration',
+    () async {
+      final managedApi = _ManagedApi();
+      final registration = managed(managedApi);
+      await registration.registerCurrentSession(language: 'en');
+      managedApi.onReserve = () async {
+        throw StateError('Managed protocol unavailable');
+      };
+      await expectLater(
+        registration.registerCurrentSession(language: 'en'),
+        throwsStateError,
+      );
+      expect(managedApi.revisions, [1]);
+      expect(managedApi.registrations, isEmpty);
+    },
+  );
+
+  test(
+    'managed reservation refreshes once outside the registration queue',
+    () async {
+      var refreshes = 0;
+      final managedApi = _ManagedApi();
+      managedApi.onReserve = () async {
+        if (managedApi.reservations == 1) {
+          throw NotificationRegistrationUnauthorized(() async {
+            refreshes++;
+            return true;
+          });
+        }
+      };
+      final registration = managed(managedApi);
+      await registration.registerCurrentSession(language: 'en');
+      expect(refreshes, 1);
+      expect(managedApi.reservations, 2);
+      expect(managedApi.revisions, [1]);
+    },
+  );
+
+  test(
+    'rejected refresh can log out a managed session without deadlocking',
+    () async {
+      final managedApi = _ManagedApi()
+        ..onReserve = () async {
+          throw NotificationRegistrationUnauthorized(() async {
+            await auth.logout();
+            return false;
+          });
+        };
+      final registration = managed(managedApi);
+      final cleanup = FakeCleanupApi();
+      auth.configureNotificationCleanup(
+        (userId, accessToken) => registration.cleanupPreviousSession(
+          userId: userId,
+          accessToken: accessToken,
+          cleanupApi: cleanup,
+        ),
+      );
+      await expectLater(
+        registration
+            .registerCurrentSession(language: 'en')
+            .timeout(const Duration(seconds: 2)),
+        throwsA(isA<NotificationRegistrationUnauthorized>()),
+      );
+      expect(auth.isLoggedIn, isFalse);
+      expect(managedApi.revisions, isEmpty);
+      expect(cleanup.requests, isEmpty);
+      expect(tokens.deletionAttempts, 0);
+    },
+  );
 
   test(
     'legacy token retirement must settle before a new token can register',

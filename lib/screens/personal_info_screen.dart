@@ -68,10 +68,16 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
     super.dispose();
   }
 
-  void _toast(String message, {bool isError = false}) {
-    if (!mounted) return;
+  void _toast(
+    String message, {
+    bool isError = false,
+    ScaffoldMessengerState? messenger,
+  }) {
+    if (messenger == null && !mounted) return;
+    final target = messenger ?? ScaffoldMessenger.of(context);
+    if (!target.mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
+    target.showSnackBar(
       SnackBar(
         backgroundColor: AppColors.card,
         behavior: SnackBarBehavior.floating,
@@ -635,16 +641,12 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
 
       if (!sameSession()) return;
 
+      final messenger = ScaffoldMessenger.of(context);
       await auth.logout(clearAvatar: true);
 
-      if (!mounted ||
-          auth.isLoggedIn ||
-          auth.sessionGeneration != _screenGeneration + 1)
-        return;
-
-      _toast(s.accountDeleted);
-
-      Navigator.of(context).pushNamedAndRemoveUntil('/login', (_) => false);
+      if (!auth.isLoggedIn && auth.sessionGeneration == _screenGeneration + 1) {
+        _toast(s.accountDeleted, messenger: messenger);
+      }
     } catch (_) {
       if (mounted && sameSession())
         _toast(s.errorDeletingAccount, isError: true);
