@@ -69,7 +69,69 @@ jobs:
             https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar \
             --output "$RUNNER_TEMP/bundletool.jar"
           printf '%s  %s\n' "${BUNDLETOOL_SHA256,,}" "$RUNNER_TEMP/bundletool.jar" | sha256sum --check --status
-          sdkmanager "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "platforms;android-36"
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" ]]; then
+            sdk_root="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$sdk_root"
+          fi
+          sdk_root="$(realpath -e -- "$sdk_root")"
+          test -d "$sdk_root"
+          for configured_root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+            if [[ -n "$configured_root" && "$(realpath -e -- "$configured_root")" != "$sdk_root" ]]; then
+              echo "ANDROID_HOME and ANDROID_SDK_ROOT must resolve to the same SDK"
+              exit 1
+            fi
+          done
+          export ANDROID_HOME="$sdk_root" ANDROID_SDK_ROOT="$sdk_root"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+
+          sdkmanager=
+          for candidate in "$sdk_root/cmdline-tools/latest/bin/sdkmanager" "$sdk_root"/cmdline-tools/*/bin/sdkmanager; do
+            if [[ -f "$candidate" && -x "$candidate" ]]; then
+              sdkmanager="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$sdkmanager" ]]; then
+            # Pinned Google archive with SHA-256 recorded in Kotlin's Gradle verification metadata.
+            bootstrap="$(mktemp -d "$RUNNER_TEMP/android-tools.XXXXXX")"
+            trap 'rm -rf -- "$bootstrap"' EXIT
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip \
+              --output "$bootstrap/commandlinetools.zip"
+            printf '%s  %s\n' '7ec965280a073311c339e571cd5de778b9975026cfcbe79f2b1cdcb1e15317ee' \
+              "$bootstrap/commandlinetools.zip" | sha256sum --check --status
+            unzip -q "$bootstrap/commandlinetools.zip" -d "$bootstrap"
+            test -x "$bootstrap/cmdline-tools/bin/sdkmanager"
+            mkdir -p "$sdk_root/cmdline-tools"
+            install_dir="$sdk_root/cmdline-tools/19.0"
+            test ! -e "$install_dir"
+            mv -- "$bootstrap/cmdline-tools" "$install_dir"
+            sdkmanager="$install_dir/bin/sdkmanager"
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$sdk_root" --version
+
+          tools="$sdk_root/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          packages=()
+          if [[ ! -x "$tools/zipalign" || ! -x "$tools/aapt2" ]]; then
+            packages+=("build-tools;$ANDROID_BUILD_TOOLS_VERSION")
+          fi
+          # API 36 is used by the synthetic fixture; API 37.0 is the Gradle compile SDK.
+          for platform in android-36 android-37.0; do
+            if [[ ! -s "$sdk_root/platforms/$platform/android.jar" ]]; then
+              packages+=("platforms;$platform")
+            fi
+          done
+          if (( ${#packages[@]} )); then
+            # Preserve sdkmanager's exit status without treating yes's SIGPIPE as an error.
+            (set +o pipefail; yes | "$sdkmanager" --sdk_root="$sdk_root" --licenses)
+            "$sdkmanager" --sdk_root="$sdk_root" --install "${packages[@]}"
+          fi
+          test -x "$tools/zipalign"
+          test -x "$tools/aapt2"
+          test -s "$sdk_root/platforms/android-36/android.jar"
+          test -s "$sdk_root/platforms/android-37.0/android.jar"
 
       - name: Verify synthetic Android bundle end to end
         run: |

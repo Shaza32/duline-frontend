@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/push-notifications
+      - feature/flutter-release-candidate
 
 permissions:
   contents: read
