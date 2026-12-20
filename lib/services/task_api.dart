@@ -2,6 +2,7 @@
 import 'dart:convert';
 
 import '../models/family_task.dart';
+import '../models/task_deadline.dart';
 import 'api_client.dart';
 
 class TaskApi {
@@ -18,7 +19,7 @@ class TaskApi {
           .map((e) => FamilyTask.fromJson(e as Map<String, dynamic>))
           .toList();
     }
-       throw Exception('Failed to load tasks: ${res.statusCode}');
+    throw Exception('Failed to load tasks: ${res.statusCode}');
   }
 
   /// POST /api/tasks?groupId=...
@@ -29,16 +30,30 @@ class TaskApi {
   }) async {
     final res = await client.post(
       '/api/tasks?groupId=$groupId',
-      body: {
-        'title': title,
-        'dueDate': dueDate?.toIso8601String(),
-      },
+      body: {'title': title, ...deadlineApiFields(dueDate)},
     );
 
     if (res.statusCode == 200 || res.statusCode == 201) {
       return FamilyTask.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
     }
     throw Exception('Create task failed: ${res.statusCode}');
+  }
+
+  Future<FamilyTask> updateTask({
+    required int groupId,
+    required int taskId,
+    required String title,
+    required bool changeDeadline,
+    DateTime? dueDate,
+  }) async {
+    final res = await client.put(
+      '/api/tasks/$taskId?groupId=$groupId',
+      body: {'title': title, if (changeDeadline) ...deadlineApiFields(dueDate)},
+    );
+    if (res.statusCode == 200) {
+      return FamilyTask.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+    }
+    throw Exception('Update task failed: ${res.statusCode}');
   }
 
   /// PUT /api/tasks/{id}/take?groupId=...
@@ -94,10 +109,7 @@ class TaskApi {
   }
 
   /// DELETE /api/tasks/{id}?groupId=...
-  Future<void> deleteTask({
-    required int groupId,
-    required int taskId,
-  }) async {
+  Future<void> deleteTask({required int groupId, required int taskId}) async {
     final res = await client.delete('/api/tasks/$taskId?groupId=$groupId');
 
     if (res.statusCode != 200 && res.statusCode != 204) {

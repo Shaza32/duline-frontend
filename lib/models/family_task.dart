@@ -1,4 +1,5 @@
 // lib/models/family_task.dart
+import 'task_deadline.dart';
 
 class FamilyTask {
   String id;
@@ -13,23 +14,30 @@ class FamilyTask {
   String? takenByName;
 
   DateTime createdAt;
-  DateTime? dueDate;
+  final DateTime? _legacyDueDate;
+  final DateTime? dueDateUtc;
 
   bool completed;
+
+  // Project the authoritative instant when read, not only when decoded.
+  DateTime? get dueDate => dueDateUtc?.toLocal() ?? _legacyDueDate;
 
   FamilyTask({
     required this.id,
     required this.title,
     required this.createdById,
     required this.createdAt,
-    this.dueDate,
+    DateTime? dueDate,
+    this.dueDateUtc,
     this.takenById,
     this.createdByName,
     this.takenByName,
     this.completed = false,
-  });
+  }) : _legacyDueDate = dueDate;
 
   factory FamilyTask.fromJson(Map<String, dynamic> json) {
+    final utc = json['dueDateUtc'] as String?;
+    final instant = utc == null ? null : parseAbsoluteDeadline(utc);
     return FamilyTask(
       id: json['id'].toString(),
       title: (json['title'] ?? '') as String,
@@ -41,10 +49,10 @@ class FamilyTask {
       takenByName: json['takenByName'] as String?, // ✅
 
       createdAt: DateTime.parse(json['createdAt'] as String),
-      dueDate: json['dueDate'] != null
+      dueDateUtc: instant,
+      dueDate: instant == null && json['dueDate'] != null
           ? DateTime.parse(json['dueDate'] as String)
           : null,
-
       completed: (json['completed'] ?? false) as bool,
     );
   }
@@ -57,7 +65,10 @@ class FamilyTask {
       'createdByName': createdByName, // ✅ optional
 
       'createdAt': createdAt.toIso8601String(),
-      'dueDate': dueDate?.toIso8601String(),
+      if (dueDateUtc != null)
+        ...deadlineApiFields(dueDateUtc)
+      else
+        'dueDate': dueDate?.toIso8601String(),
 
       'takenById': takenById,
       'takenByName': takenByName, // ✅ optional

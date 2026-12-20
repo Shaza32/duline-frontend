@@ -33,3 +33,28 @@ android/key.properties
 .DS_Store
 Thumbs.db
 *.log
+# Temporary per-build Firebase configuration for Android E2E.
+android/app/src/debug/google-services.json
+
+# Local Android E2E and release artifacts
+/--format
+/flutter_*.png
+/evidence/
+/e2e-evidence/
+/screenshots/
+/.duline-secrets/
+*.apk
+*.aab
+*.p12
+*.pfx
+*.pem
+*.dpapi
+*.dpapi.pending
+*.dump
+*.backup
+*.bak
+*service-account*.json
+*firebase-admin*.json
+*.key
+*e2e-admin*.json
+android-signing.properties

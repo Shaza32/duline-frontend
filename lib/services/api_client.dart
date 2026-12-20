@@ -37,6 +37,22 @@ class ApiClient {
     );
   }
 
+  Future<void> validateRestoredSession() async {
+    if (!auth.isLoggedIn) return;
+
+    try {
+      await _sendWithRefresh(
+        () => _client.get(
+          Uri.parse('$apiBaseUrl/api/auth/me'),
+          headers: _headers(),
+        ),
+        validatesSession: true,
+      );
+    } catch (_) {
+      // Startup remains usable offline. Only confirmed rejection ends a session.
+    }
+  }
+
   Future<http.Response> post(String path, {Object? body}) {
     return _sendWithRefresh(
       () => _client.post(
@@ -45,6 +61,34 @@ class ApiClient {
         body: body == null ? null : jsonEncode(body),
       ),
     );
+  }
+
+  // Device requests must not trigger logout while
+  // holding the notification registration queue.
+  Future<http.Response> postWithoutAutoLogout(
+    String path, {
+    Object? body,
+  }) async {
+    final generation = auth.sessionGeneration;
+
+    if (!auth.isCurrentSession(generation)) {
+      throw StateError('No active authentication session');
+    }
+
+    final request = http.Request('POST', Uri.parse('$apiBaseUrl$path'))
+      ..followRedirects = false
+      ..headers.addAll(_headers());
+    if (body != null) request.body = jsonEncode(body);
+    final response = await _client
+        .send(request)
+        .then(http.Response.fromStream)
+        .timeout(_timeout);
+
+    if (!auth.isCurrentSession(generation)) {
+      throw StateError('Authentication session changed');
+    }
+
+    return response;
   }
 
   Future<http.Response> put(String path, {Map<String, dynamic>? body}) {
@@ -135,8 +179,9 @@ class ApiClient {
   // ========= Request and retry =========
 
   Future<http.Response> _sendWithRefresh(
-    Future<http.Response> Function() request,
-  ) async {
+    Future<http.Response> Function() request, {
+    bool validatesSession = false,
+  }) async {
     final userId = auth.userId;
     final refreshToken = auth.refreshToken;
     final originalAccessToken = auth.accessToken;
@@ -156,36 +201,79 @@ class ApiClient {
       return response;
     }
 
-    if (auth.accessToken != originalAccessToken && _accessToken() != null) {
-      return _retry(request, userId, refreshToken, generation);
-    }
-
-    final refreshed = await _refreshOnce(userId, refreshToken, generation);
-
+    final refreshed = await refreshAfterUnauthorized(
+      generation: generation,
+      rejectedAccessToken: originalAccessToken,
+    );
     if (!refreshed || !_isSameSession(userId, refreshToken, generation)) {
       return response;
     }
 
-    return _retry(request, userId, refreshToken, generation);
+    return _retry(
+      request,
+      userId,
+      refreshToken,
+      generation,
+      validatesSession: validatesSession,
+    );
   }
 
   Future<http.Response> _retry(
     Future<http.Response> Function() request,
     String userId,
     String refreshToken,
-    int generation,
-  ) async {
+    int generation, {
+    required bool validatesSession,
+  }) async {
     if (!_isSameSession(userId, refreshToken, generation)) {
       throw StateError('Authentication session changed');
     }
 
+    final retriedAccessToken = auth.accessToken;
     final response = await request().timeout(_timeout);
 
     if (!_isSameSession(userId, refreshToken, generation)) {
       throw StateError('Authentication session changed');
     }
 
+    if (response.statusCode == 401 &&
+        auth.accessToken == retriedAccessToken &&
+        (validatesSession || _isAccessTokenRejected(response))) {
+      await auth.logout();
+    }
     return response;
+  }
+
+  bool _isAccessTokenRejected(http.Response response) {
+    try {
+      final body = jsonDecode(response.body);
+      if (body is! Map<String, dynamic>) return false;
+      final code = body['code'];
+      return code == 'invalid_token' || code == 'token_expired';
+    } on FormatException {
+      return false;
+    }
+  }
+
+  // Call outside queues that logout cleanup may need to acquire.
+  Future<bool> refreshAfterUnauthorized({
+    required int generation,
+    required String? rejectedAccessToken,
+  }) async {
+    if (!auth.isCurrentSession(generation)) return false;
+
+    final userId = auth.userId;
+    final refreshToken = auth.refreshToken;
+    if (userId == null || refreshToken == null || refreshToken.isEmpty) {
+      return false;
+    }
+
+    if (auth.accessToken != rejectedAccessToken && _accessToken() != null) {
+      return true;
+    }
+
+    final refreshed = await _refreshOnce(userId, refreshToken, generation);
+    return refreshed && _isSameSession(userId, refreshToken, generation);
   }
 
   // ========= Single-flight token refresh =========

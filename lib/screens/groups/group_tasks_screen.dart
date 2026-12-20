@@ -615,6 +615,19 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
               ),
 
               IconButton(
+                tooltip: _tr('Edit task', 'Aufgabe bearbeiten', 'تعديل المهمة'),
+                onPressed: state.loadingTasks || task.completed
+                    ? null
+                    : () =>
+                          TaskCreationDialog.show(context, groupId, task: task),
+                icon: const Icon(
+                  Icons.edit_outlined,
+                  color: AppColors.gold,
+                  size: 21,
+                ),
+              ),
+
+              IconButton(
                 onPressed: state.loadingTasks
                     ? null
                     : () => _confirmDelete(task, groupId),

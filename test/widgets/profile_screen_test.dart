@@ -5,9 +5,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../lib/main.dart';
+import '../../lib/screens/auth/login_screen.dart';
 import '../../lib/screens/profile_screen.dart';
+import '../../lib/services/api_client.dart';
 import '../../lib/state/auth_state.dart';
 import '../../lib/state/global_state.dart';
+import '../../lib/state/task_state.dart';
 
 void main() {
   late AuthState auth;
@@ -42,7 +46,10 @@ void main() {
       )
       .last;
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(
+    WidgetTester tester, {
+    bool manageSessionRoutes = false,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(900, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
@@ -50,18 +57,28 @@ void main() {
         providers: [
           ChangeNotifierProvider<AuthState>.value(value: auth),
           ChangeNotifierProvider<GlobalState>.value(value: global),
+          Provider<ApiClient>(
+            create: (_) => ApiClient(auth: auth),
+            dispose: (_, api) => api.dispose(),
+          ),
+          ChangeNotifierProvider<TaskState>(
+            create: (context) =>
+                TaskState(apiClient: context.read<ApiClient>()),
+          ),
         ],
-        child: MaterialApp(
-          home: const ProfileScreen(),
-          routes: {
-            '/login': (_) => const Scaffold(body: Text('Login destination')),
-          },
-        ),
+        child: manageSessionRoutes
+            ? const FamilyApp()
+            : const MaterialApp(home: ProfileScreen()),
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byIcon(Icons.logout));
-    await tester.tap(find.byIcon(Icons.logout));
+    if (manageSessionRoutes) {
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      unawaited(navigator.pushNamed<void>('/profile'));
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(find.byIcon(Icons.logout).last);
+    await tester.tap(find.byIcon(Icons.logout).last);
     await tester.pumpAndSettle();
     expect(find.byType(AlertDialog), findsOneWidget);
   }
@@ -85,16 +102,16 @@ void main() {
   testWidgets('Confirmed logout clears session and navigates to login', (
     tester,
   ) async {
-    await open(tester);
+    await open(tester, manageSessionRoutes: true);
     await tester.tap(confirmButton());
     await tester.pumpAndSettle();
     await waitUntil(
       tester,
-      () => find.text('Login destination').evaluate().isNotEmpty,
+      () => find.byType(LoginScreen).evaluate().isNotEmpty,
     );
     await tester.pumpAndSettle();
     expect(auth.isLoggedIn, isFalse);
-    expect(find.text('Login destination'), findsOneWidget);
+    expect(find.byType(LoginScreen), findsOneWidget);
   });
 
   testWidgets('Cancelled logout preserves session', (tester) async {
@@ -113,7 +130,7 @@ void main() {
     expect(auth.isLoggedIn, isTrue);
     expect(auth.sessionGeneration, generation);
     expect(find.byType(AlertDialog), findsNothing);
-    expect(find.text('Login destination'), findsNothing);
+    expect(find.byType(LoginScreen), findsNothing);
   });
 
   testWidgets('Account switch disables old logout confirmation', (
@@ -132,7 +149,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(auth.userId, '2');
     expect(auth.isLoggedIn, isTrue);
-    expect(find.text('Login destination'), findsNothing);
+    expect(find.byType(LoginScreen), findsNothing);
   });
 
   testWidgets('New login during logout cleanup prevents stale redirect', (
@@ -163,6 +180,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(auth.userId, '2');
     expect(auth.isLoggedIn, isTrue);
-    expect(find.text('Login destination'), findsNothing);
+    expect(find.byType(LoginScreen), findsNothing);
   });
 }

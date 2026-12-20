@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/family_task.dart';
+import '../models/task_deadline.dart';
 import '../state/auth_state.dart';
 import '../state/task_state.dart';
 import '../theme/app_colors.dart';
@@ -10,22 +12,31 @@ class TaskCreationDialog extends StatefulWidget {
   final int groupId;
 
   final int? sessionGeneration;
+  final FamilyTask? task;
 
   const TaskCreationDialog({
     super.key,
     required this.groupId,
     this.sessionGeneration,
+    this.task,
   });
 
-  static Future<void> show(BuildContext context, int groupId) async {
+  static Future<void> show(
+    BuildContext context,
+    int groupId, {
+    FamilyTask? task,
+  }) async {
     final auth = context.read<AuthState>();
     if (!auth.isLoggedIn || !auth.groups.any((g) => g.id == groupId)) return;
     final generation = auth.sessionGeneration;
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) =>
-          TaskCreationDialog(groupId: groupId, sessionGeneration: generation),
+      builder: (_) => TaskCreationDialog(
+        groupId: groupId,
+        sessionGeneration: generation,
+        task: task,
+      ),
     );
   }
 
@@ -36,7 +47,21 @@ class TaskCreationDialog extends StatefulWidget {
 class _TaskCreationDialogState extends State<TaskCreationDialog> {
   final _titleController = TextEditingController();
 
-  DateTime _dueAt = DateTime.now().add(const Duration(hours: 1));
+  late DateTime _dueAt;
+  DateTime? _initialWall;
+  bool _laterOccurrence = false;
+  bool _initialLaterOccurrence = false;
+
+  DateTime _wall(DateTime date) =>
+      DateTime.utc(date.year, date.month, date.day, date.hour, date.minute);
+
+  bool get _editing => widget.task != null;
+  bool get _changeDeadline =>
+      !_editing ||
+      (_hasDeadline
+          ? _initialWall != _dueAt ||
+                _laterOccurrence != _initialLaterOccurrence
+          : _initialWall != null);
 
   bool _hasDeadline = true;
   bool _loading = false;
@@ -58,6 +83,21 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
   @override
   void initState() {
     super.initState();
+
+    final task = widget.task;
+    _titleController.text = task?.title ?? '';
+    final initial = task?.dueDate;
+    _initialWall = initial == null ? null : _wall(initial);
+    _hasDeadline = task == null || initial != null;
+    _dueAt =
+        _initialWall ?? _wall(DateTime.now().add(const Duration(hours: 1)));
+    if (initial != null) {
+      final choices = resolveLocalDeadline(_dueAt);
+      _initialLaterOccurrence =
+          choices.length > 1 &&
+          choices.last.toLocal().timeZoneOffset == initial.timeZoneOffset;
+      _laterOccurrence = _initialLaterOccurrence;
+    }
 
     _auth = context.read<AuthState>();
     _sessionGeneration = widget.sessionGeneration ?? _auth.sessionGeneration;
@@ -98,15 +138,25 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
     super.dispose();
   }
 
+  void _setWallTime(DateTime wall) {
+    if (wall == _dueAt) return;
+    setState(() {
+      _dueAt = wall;
+      _laterOccurrence = wall == _initialWall && _initialLaterOccurrence;
+      _error = null;
+    });
+  }
+
   Future<void> _selectDate() async {
     if (_inputsDisabled) return;
     final now = DateTime.now();
 
+    final limit = _wall(now.add(const Duration(days: 365)));
     final date = await showDatePicker(
       context: context,
-      initialDate: _dueAt.isBefore(now) ? now : _dueAt,
+      initialDate: _dueAt.isBefore(_wall(now)) ? now : _dueAt,
       firstDate: DateUtils.dateOnly(now),
-      lastDate: now.add(const Duration(days: 365)),
+      lastDate: _dueAt.isAfter(limit) ? _dueAt : limit,
       builder: (context, child) => Theme(
         data: ThemeData.dark().copyWith(
           colorScheme: const ColorScheme.dark(
@@ -121,15 +171,9 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
 
     if (date == null || _inputsDisabled) return;
 
-    setState(() {
-      _dueAt = DateTime(
-        date.year,
-        date.month,
-        date.day,
-        _dueAt.hour,
-        _dueAt.minute,
-      );
-    });
+    _setWallTime(
+      DateTime.utc(date.year, date.month, date.day, _dueAt.hour, _dueAt.minute),
+    );
   }
 
   Future<void> _createTask() async {
@@ -148,7 +192,23 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
       return;
     }
 
-    if (_hasDeadline && !_dueAt.isAfter(DateTime.now())) {
+    final choices = _hasDeadline && _changeDeadline
+        ? resolveLocalDeadline(_dueAt)
+        : const <DateTime>[];
+    if (_hasDeadline && _changeDeadline && choices.isEmpty) {
+      setState(() {
+        _error = _tr(
+          'This time does not exist on this date. Choose a different time.',
+          'Diese Uhrzeit gibt es an diesem Datum nicht. Wähle eine andere Uhrzeit.',
+          'هذا الوقت غير موجود في هذا التاريخ. اختر وقتًا آخر.',
+        );
+      });
+      return;
+    }
+    final deadline = choices.isEmpty
+        ? null
+        : (_laterOccurrence ? choices.last : choices.first);
+    if (deadline != null && !deadline.isAfter(DateTime.now())) {
       setState(() {
         _error = _tr(
           'Select a future date and time',
@@ -167,11 +227,19 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
     });
 
     try {
-      final result = await tasks.addTask(
-        groupId: widget.groupId,
-        title: title,
-        dueDate: _hasDeadline ? _dueAt : null,
-      );
+      final result = _editing
+          ? await tasks.updateTask(
+              groupId: widget.groupId,
+              taskId: int.parse(widget.task!.id),
+              title: title,
+              changeDeadline: _changeDeadline,
+              dueDate: deadline,
+            )
+          : await tasks.addTask(
+              groupId: widget.groupId,
+              title: title,
+              dueDate: deadline,
+            );
 
       if (!_hasGroupAccess) return;
 
@@ -210,11 +278,17 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
     if (!_hasGroupAccess) return;
     setState(() {
       _creationUnconfirmed = true;
-      _error = _tr(
-        'Could not confirm task creation. Close this dialog and refresh the task list before retrying.',
-        'Aufgabe konnte nicht bestätigt werden. Bitte Fenster schließen und Aufgabenliste aktualisieren.',
-        'تعذر تأكيد إضافة المهمة. أغلق النافذة وحدّث قائمة المهام قبل المحاولة مجدداً.',
-      );
+      _error = _editing
+          ? _tr(
+              'Could not confirm the update. Close this dialog and refresh the task list.',
+              'Änderung konnte nicht bestätigt werden. Bitte Fenster schließen und Aufgabenliste aktualisieren.',
+              'تعذّر تأكيد التعديل. أغلق النافذة وحدّث قائمة المهام.',
+            )
+          : _tr(
+              'Could not confirm task creation. Close this dialog and refresh the task list before retrying.',
+              'Aufgabe konnte nicht bestätigt werden. Bitte Fenster schließen und Aufgabenliste aktualisieren.',
+              'تعذر تأكيد إضافة المهمة. أغلق النافذة وحدّث قائمة المهام قبل المحاولة مجدداً.',
+            );
     });
   }
 
@@ -269,7 +343,9 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
           side: BorderSide(color: AppColors.gold.withValues(alpha: 0.3)),
         ),
         title: Text(
-          _tr('New task', 'Neue Aufgabe', 'مهمة جديدة'),
+          _editing
+              ? _tr('Edit task', 'Aufgabe bearbeiten', 'تعديل المهمة')
+              : _tr('New task', 'Neue Aufgabe', 'مهمة جديدة'),
           style: const TextStyle(
             color: AppColors.lightGold,
             fontWeight: FontWeight.bold,
@@ -387,16 +463,15 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                             count: 24,
                             onChanged: (hour) {
                               if (hour == null || _inputsDisabled) return;
-
-                              setState(() {
-                                _dueAt = DateTime(
+                              _setWallTime(
+                                DateTime.utc(
                                   _dueAt.year,
                                   _dueAt.month,
                                   _dueAt.day,
                                   hour,
                                   _dueAt.minute,
-                                );
-                              });
+                                ),
+                              );
                             },
                           ),
                         ),
@@ -418,16 +493,15 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                             count: 60,
                             onChanged: (minute) {
                               if (minute == null || _inputsDisabled) return;
-
-                              setState(() {
-                                _dueAt = DateTime(
+                              _setWallTime(
+                                DateTime.utc(
                                   _dueAt.year,
                                   _dueAt.month,
                                   _dueAt.day,
                                   _dueAt.hour,
                                   minute,
-                                );
-                              });
+                                ),
+                              );
                             },
                           ),
                         ),
@@ -435,6 +509,32 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                     ),
                   ),
                 ],
+
+                if (_hasDeadline && resolveLocalDeadline(_dueAt).length > 1)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      _tr(
+                        'Use the second occurrence',
+                        'Zweites Vorkommen verwenden',
+                        'استخدم التوقيت الثاني',
+                      ),
+                      style: const TextStyle(color: AppColors.textPrimary),
+                    ),
+                    subtitle: Text(
+                      _tr(
+                        'The clock repeats this time on this date.',
+                        'Die Uhrzeit kommt an diesem Datum zweimal vor.',
+                        'تتكرر هذه الساعة في هذا التاريخ.',
+                      ),
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                    value: _laterOccurrence,
+                    activeThumbColor: AppColors.gold,
+                    onChanged: _inputsDisabled
+                        ? null
+                        : (value) => setState(() => _laterOccurrence = value),
+                  ),
 
                 if (!_isCurrentSession) ...[
                   const SizedBox(height: 12),
@@ -464,7 +564,9 @@ class _TaskCreationDialogState extends State<TaskCreationDialog> {
                 const SizedBox(height: 24),
 
                 GoldButton(
-                  text: _tr('Create task', 'Aufgabe erstellen', 'إضافة المهمة'),
+                  text: _editing
+                      ? _tr('Save task', 'Aufgabe speichern', 'حفظ المهمة')
+                      : _tr('Create task', 'Aufgabe erstellen', 'إضافة المهمة'),
                   isLoading: _loading,
                   onPressed: _inputsDisabled ? null : _createTask,
                 ),

@@ -1,3 +1,5 @@
+import 'notification_settings_strings.dart';
+
 enum AppLang {
   en,
   de,
@@ -39,6 +41,7 @@ class AppStrings {
   final String chooseLanguageTitle;
   final String close;
   final String logout;
+  final NotificationSettingsStrings notificationSettings;
 
   // ===== Auth: common =====
   final String emailAddressLabel;
@@ -54,6 +57,7 @@ class AppStrings {
   final String noAccount;
   final String createNest;
   final String loginInvalidCredentials;
+  final String loginFailed;
 
   // ===== Forgot password =====
   final String forgotPasswordHint;
@@ -225,6 +229,7 @@ class AppStrings {
     required this.chooseLanguageTitle,
     required this.close,
     required this.logout,
+    this.notificationSettings = NotificationSettingsStrings.en,
     required this.sessionExpiredPleaseRelogin,
     required this.nameRequiredSaveFirst,
 
@@ -242,6 +247,7 @@ class AppStrings {
     required this.noAccount,
     required this.createNest,
     required this.loginInvalidCredentials,
+    required this.loginFailed,
 
     // Forgot password
     required this.forgotPasswordHint,
@@ -402,6 +408,7 @@ class AppStrings {
     String? chooseLanguageTitle,
     String? close,
     String? logout,
+    NotificationSettingsStrings? notificationSettings,
     String? emailAddressLabel,
     String? emailRequired,
     String? emailInvalid,
@@ -412,6 +419,7 @@ class AppStrings {
     String? noAccount,
     String? createNest,
     String? loginInvalidCredentials,
+    String? loginFailed,
     String? forgotPasswordHint,
     String? sendCodeBtn,
     String? failedToSendCode,
@@ -544,6 +552,7 @@ class AppStrings {
       chooseLanguageTitle: chooseLanguageTitle ?? this.chooseLanguageTitle,
       close: close ?? this.close,
       logout: logout ?? this.logout,
+      notificationSettings: notificationSettings ?? this.notificationSettings,
       emailAddressLabel: emailAddressLabel ?? this.emailAddressLabel,
       emailRequired: emailRequired ?? this.emailRequired,
       emailInvalid: emailInvalid ?? this.emailInvalid,
@@ -554,6 +563,7 @@ class AppStrings {
       noAccount: noAccount ?? this.noAccount,
       createNest: createNest ?? this.createNest,
       loginInvalidCredentials: loginInvalidCredentials ?? this.loginInvalidCredentials,
+      loginFailed: loginFailed ?? this.loginFailed,
       forgotPasswordHint: forgotPasswordHint ?? this.forgotPasswordHint,
       sendCodeBtn: sendCodeBtn ?? this.sendCodeBtn,
       failedToSendCode: failedToSendCode ?? this.failedToSendCode,
@@ -717,6 +727,7 @@ const AppStrings _enStrings = AppStrings(
   noAccount: "Don't have an account? ",
   createNest: 'Create an account',
   loginInvalidCredentials: 'Invalid email or password',
+  loginFailed: 'Could not sign in. Please try again.',
 
   // Forgot password
   forgotPasswordHint: 'Enter your email to receive a verification code',
@@ -857,6 +868,7 @@ const AppStrings _enStrings = AppStrings(
 // German (DE) - partial, fallback to EN
 // ===============================
 final AppStrings _deStrings = _enStrings.copyWith(
+  notificationSettings: NotificationSettingsStrings.de,
   appTitle: 'DULINE',
   appTagline: 'Gemeinsam. Besser organisiert.',
   setupTitle: 'Familien-Setup',
@@ -898,6 +910,7 @@ final AppStrings _deStrings = _enStrings.copyWith(
   noAccount: 'Kein Konto? ',
   createNest: 'Konto erstellen',
   loginInvalidCredentials: 'E-Mail oder Passwort falsch',
+  loginFailed: 'Anmeldung fehlgeschlagen. Bitte erneut versuchen.',
 
   forgotPasswordHint: 'Gib deine E-Mail ein, um einen Code zu erhalten',
   sendCodeBtn: 'CODE SENDEN →',
@@ -1029,6 +1042,7 @@ final AppStrings _deStrings = _enStrings.copyWith(
 // Arabic (AR) - partial, fallback to EN
 // ===============================
 final AppStrings _arStrings = _enStrings.copyWith(
+  notificationSettings: NotificationSettingsStrings.ar,
   appTitle: 'DULINE',
   appTagline: 'معاً، بتنظيم أفضل.',
   setupTitle: 'إعداد العائلة',
@@ -1070,6 +1084,7 @@ final AppStrings _arStrings = _enStrings.copyWith(
   noAccount: 'ما عندك حساب؟ ',
   createNest: 'إنشاء حساب',
   loginInvalidCredentials: 'البريد أو كلمة المرور غير صحيحة',
+  loginFailed: 'تعذّر تسجيل الدخول. حاول مرة أخرى.',
 
   forgotPasswordHint: 'أدخلي بريدك لاستلام رمز التحقق',
   sendCodeBtn: 'إرسال الرمز →',

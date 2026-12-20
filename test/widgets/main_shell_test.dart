@@ -8,7 +8,10 @@ import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../lib/main.dart';
 import '../../lib/models/group_summary.dart';
+import '../../lib/screens/auth/login_screen.dart';
+import '../../lib/screens/splash_screen.dart';
 import '../../lib/screens/home/home_screen.dart';
 import '../../lib/screens/main_shell.dart';
 import '../../lib/screens/groups/group_tasks_screen.dart';
@@ -80,7 +83,11 @@ void main() {
     auth.dispose();
   });
 
-  Future<void> open(WidgetTester tester, {bool settle = true}) async {
+  Future<void> open(
+    WidgetTester tester, {
+    bool settle = true,
+    bool manageSessionRoutes = false,
+  }) async {
     await tester.binding.setSurfaceSize(const Size(900, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
@@ -91,12 +98,9 @@ void main() {
           ChangeNotifierProvider<GlobalState>.value(value: global),
           Provider<ApiClient>.value(value: api),
         ],
-        child: MaterialApp(
-          home: const MainShell(),
-          routes: {
-            '/login': (_) => const Scaffold(body: Text('Login destination')),
-          },
-        ),
+        child: manageSessionRoutes
+            ? const FamilyApp()
+            : const MaterialApp(home: MainShell()),
       ),
     );
     await tester.pump();
@@ -185,21 +189,22 @@ void main() {
       if (!started.isCompleted) started.complete();
       await release.future;
     });
-    await open(tester);
+    await open(tester, manageSessionRoutes: true);
     await confirmLogout(tester);
     try {
       await waitUntil(tester, () => started.isCompleted);
       expect(auth.isLoggedIn, isFalse);
       expect(find.byType(DulineBottomNav), findsNothing);
+      expect(find.byType(LoginScreen), findsOneWidget);
     } finally {
       release.complete();
     }
     await waitUntil(
       tester,
-      () => find.text('Login destination').evaluate().isNotEmpty,
+      () => find.byType(LoginScreen).evaluate().isNotEmpty,
     );
     await tester.pumpAndSettle();
-    expect(find.text('Login destination'), findsOneWidget);
+    expect(find.byType(LoginScreen), findsOneWidget);
     expect(find.byType(MainShell, skipOffstage: false), findsNothing);
   });
 
@@ -212,7 +217,7 @@ void main() {
       if (!started.isCompleted) started.complete();
       await release.future;
     });
-    await open(tester);
+    await open(tester, manageSessionRoutes: true);
     await confirmLogout(tester);
     await waitUntil(tester, () => started.isCompleted);
     var loginFinished = false;
@@ -225,8 +230,211 @@ void main() {
     await tester.pumpAndSettle();
     expect(auth.userId, '2');
     expect(auth.isLoggedIn, isTrue);
-    expect(find.text('Login destination'), findsNothing);
+    expect(find.byType(LoginScreen), findsNothing);
     expect(find.byType(DulineBottomNav), findsOneWidget);
+  });
+
+  testWidgets(
+    'Rejected restored session clears account state and opens login',
+    (tester) async {
+      late SharedPreferences prefs;
+      await tester.runAsync(() async {
+        prefs = await SharedPreferences.getInstance();
+        await prefs.setString('unrelatedPreference', 'keep');
+        await auth.autoLogin();
+        await prefs.setString('profileImagePath', 'cached-avatar');
+        await prefs.setString(
+          'avatarUrl',
+          'https://avatar.example.invalid/profile.png',
+        );
+      });
+
+      final cleanup = <String>[];
+      auth.configureNotificationAuthorization(
+        revoke: () async => cleanup.add('revoke'),
+        authorize: (_, _, _) async {},
+      );
+      auth.configureNotificationCleanup((user, token) async {
+        expect(user, '1');
+        expect(token, 'access-1');
+        cleanup.add('cleanup');
+      });
+      late Completer<http.Response> expired;
+      late Completer<void> refreshStarted;
+      await tester.runAsync(() async {
+        expired = Completer<http.Response>();
+        refreshStarted = Completer<void>();
+      });
+      handler = (request) async {
+        if (request.url.path == '/api/auth/me') {
+          return http.Response('{}', 401);
+        }
+        if (request.url.path == '/api/auth/refresh') {
+          refreshStarted.complete();
+          return expired.future;
+        }
+        return taskResponse();
+      };
+      await open(tester, manageSessionRoutes: true);
+      late Future<void> validation;
+      await tester.runAsync(() async {
+        validation = api.validateRestoredSession();
+        await refreshStarted.future.timeout(const Duration(seconds: 5));
+      });
+      await tester.pump();
+      expect(find.byType(MainShell), findsOneWidget);
+      expect(find.byType(SplashScreen), findsNothing);
+
+      await tester.runAsync(() async {
+        expired.complete(http.Response('{}', 401));
+        await validation.timeout(const Duration(seconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.byType(MainShell, skipOffstage: false), findsNothing);
+      expect(find.text('Please login again'), findsNothing);
+      expect(auth.isLoggedIn, isFalse);
+      expect(auth.groups, isEmpty);
+      expect(tasks.tasksByGroup, isEmpty);
+      expect(cleanup, ['revoke', 'cleanup']);
+      for (final key in [
+        'userId',
+        'email',
+        'name',
+        'accessToken',
+        'refreshToken',
+        'groupsJson',
+        'avatarUrl',
+        'profileImagePath',
+      ]) {
+        expect(prefs.containsKey(key), isFalse, reason: key);
+      }
+      expect(prefs.getString('unrelatedPreference'), 'keep');
+      expect(
+        requests.where((r) => r.url.path == '/api/auth/refresh'),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets('Active session rejection removes protected routes and dialogs', (
+    tester,
+  ) async {
+    await open(tester, manageSessionRoutes: true);
+    final oldNavigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      oldNavigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => const Scaffold(body: Text('Protected route')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    unawaited(
+      showDialog<void>(
+        context: tester.element(find.text('Protected route')),
+        builder: (_) => const AlertDialog(content: Text('Protected dialog')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Protected dialog'), findsOneWidget);
+
+    handler = (_) async => http.Response('{}', 401);
+    final response = await tester.runAsync(() async {
+      return api.get('/api/groups/my').timeout(const Duration(seconds: 5));
+    });
+    expect(response?.statusCode, 401);
+    await tester.pumpAndSettle();
+    expect(find.byType(LoginScreen), findsOneWidget);
+    expect(find.text('Protected route', skipOffstage: false), findsNothing);
+    expect(find.text('Protected dialog', skipOffstage: false), findsNothing);
+    expect(oldNavigator.mounted, isFalse);
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    expect(await navigator.maybePop(), isFalse);
+    expect(find.byType(LoginScreen), findsOneWidget);
+  });
+
+  testWidgets(
+    'Successful startup refresh preserves the navigator and session',
+    (tester) async {
+      await tester.runAsync(auth.autoLogin);
+      handler = (request) async {
+        if (request.url.path == '/api/auth/me') {
+          return http.Response(
+            '{}',
+            request.headers['authorization'] == 'Bearer refreshed' ? 200 : 401,
+          );
+        }
+        if (request.url.path == '/api/auth/refresh') {
+          return http.Response('{"accessToken":"refreshed"}', 200);
+        }
+        return taskResponse();
+      };
+      await open(tester, manageSessionRoutes: true);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      final generation = auth.sessionGeneration;
+      await tester.runAsync(() async {
+        await api.validateRestoredSession().timeout(const Duration(seconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(auth.accessToken, 'refreshed');
+      expect(auth.sessionGeneration, generation);
+      expect(
+        tester.state<NavigatorState>(find.byType(Navigator)),
+        same(navigator),
+      );
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(requests.where((r) => r.url.path == '/api/auth/me'), hasLength(2));
+      expect(
+        requests.where((r) => r.url.path == '/api/auth/refresh'),
+        hasLength(1),
+      );
+    },
+  );
+
+  testWidgets('Temporary startup network failure keeps the cached session', (
+    tester,
+  ) async {
+    await tester.runAsync(auth.autoLogin);
+    handler = (request) async {
+      if (request.url.path == '/api/auth/me') {
+        throw http.ClientException('Simulated network failure');
+      }
+      return taskResponse();
+    };
+    await open(tester, manageSessionRoutes: true);
+    await tester.runAsync(() async {
+      await api.validateRestoredSession().timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(auth.isLoggedIn, isTrue);
+    expect(auth.accessToken, 'access-1');
+    expect(find.byType(MainShell), findsOneWidget);
+    expect(find.byType(LoginScreen), findsNothing);
+    expect(requests.where((r) => r.url.path == '/api/auth/refresh'), isEmpty);
+  });
+
+  testWidgets('Valid restored session opens MainShell without a refresh', (
+    tester,
+  ) async {
+    await tester.runAsync(auth.autoLogin);
+    handler = (request) async {
+      if (request.url.path == '/api/auth/me') {
+        expect(request.headers['authorization'], 'Bearer access-1');
+        return http.Response('{}', 200);
+      }
+      return taskResponse();
+    };
+    await open(tester, manageSessionRoutes: true);
+    await tester.runAsync(() async {
+      await api.validateRestoredSession().timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(auth.isLoggedIn, isTrue);
+    expect(find.byType(MainShell), findsOneWidget);
+    expect(find.byType(LoginScreen), findsNothing);
+    expect(requests.where((r) => r.url.path == '/api/auth/me'), hasLength(1));
+    expect(requests.where((r) => r.url.path == '/api/auth/refresh'), isEmpty);
   });
 
   testWidgets('Navigation selects all three tabs', (tester) async {

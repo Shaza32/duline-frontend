@@ -46,6 +46,97 @@ class AuthState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> Function()? _revokeNotificationAuthorization;
+  Future<void> Function(String userId, int generation, bool restoring)?
+  _authorizeNotifications;
+
+  void configureNotificationAuthorization({
+    required Future<void> Function() revoke,
+    required Future<void> Function(
+      String userId,
+      int generation,
+      bool restoring,
+    )
+    authorize,
+  }) {
+    _revokeNotificationAuthorization = revoke;
+    _authorizeNotifications = authorize;
+  }
+
+  Future<bool> _revokeNotificationSession() async {
+    final revoke = _revokeNotificationAuthorization;
+    if (revoke == null) return true;
+
+    SharedPreferences? prefs;
+    try {
+      prefs = await SharedPreferences.getInstance();
+    } catch (_) {
+      debugPrint('Persisted authentication unavailable during invalidation');
+    }
+
+    // Android commits legacy preferences synchronously on its worker. Closing
+    // this gate first also covers a process death while SQLite is busy.
+    final removedUser = await _removeCredential(prefs, _kUserId);
+    try {
+      await revoke();
+      if (removedUser) return true;
+    } catch (_) {
+      debugPrint('Notification authorization could not be revoked');
+    }
+
+    final removedAccess = await _removeCredential(prefs, _kAccessToken);
+    final removedRefresh = await _removeCredential(prefs, _kRefreshToken);
+    if (!removedUser && !removedAccess && !removedRefresh) {
+      throw StateError('Authentication could not be invalidated');
+    }
+    return false;
+  }
+
+  Future<bool> _removeCredential(SharedPreferences? prefs, String key) async {
+    if (prefs == null) return false;
+    try {
+      return await prefs.remove(key);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _authorizeNotificationSession(
+    String userId,
+    int generation, {
+    required bool restoring,
+  }) async {
+    try {
+      await _authorizeNotifications?.call(userId, generation, restoring);
+    } catch (_) {
+      debugPrint('Notification authorization unavailable');
+    }
+  }
+
+  Future<void> Function(String? userId, String? accessToken)?
+  _notificationCleanup;
+
+  void configureNotificationCleanup(
+    Future<void> Function(String? userId, String? accessToken) callback,
+  ) {
+    _notificationCleanup = callback;
+  }
+
+  Future<void> _clearNotificationSession(
+    String? previousUserId,
+    String? previousAccessToken,
+  ) async {
+    final cleanup = _notificationCleanup;
+
+    if (cleanup == null) return;
+
+    try {
+      await cleanup(previousUserId, previousAccessToken);
+    } catch (_) {
+      debugPrint('Notification session cleanup failed');
+    }
+  }
+
   Future<void> Function()? _firebaseSignOut;
 
   bool _firebaseCleanupPending = true;
@@ -147,10 +238,6 @@ class AuthState extends ChangeNotifier {
     return _serializeState(() async {
       if (_sessionGeneration != generation) return;
 
-      await _clearFirebaseSession();
-
-      if (_sessionGeneration != generation) return;
-
       final prefs = await SharedPreferences.getInstance();
 
       final storedUserId = prefs.getString(_kUserId);
@@ -168,6 +255,9 @@ class AuthState extends ChangeNotifier {
           storedRefreshToken.trim().isNotEmpty;
 
       if (!hasValidSession) {
+        await _revokeNotificationSession();
+        await _clearNotificationSession(storedUserId, storedAccessToken);
+
         // Clear invalid persisted session data directly.
         // Do not call clear() inside the state queue.
         await prefs.remove(_kAccessToken);
@@ -180,6 +270,7 @@ class AuthState extends ChangeNotifier {
         await prefs.remove(_kProfileImagePath);
 
         await _removeLegacyKeys(prefs);
+        await _clearFirebaseSession();
 
         if (_sessionGeneration == generation) {
           notifyListeners();
@@ -187,6 +278,9 @@ class AuthState extends ChangeNotifier {
 
         return;
       }
+
+      await _clearFirebaseSession();
+      if (_sessionGeneration != generation) return;
 
       final storedAvatar = _normalizeAvatarUrl(prefs.getString(_kAvatarUrl));
 
@@ -208,6 +302,13 @@ class AuthState extends ChangeNotifier {
 
       await prefs.remove(_kProfileImagePath);
       await _removeLegacyKeys(prefs);
+
+      if (_sessionGeneration != generation) return;
+      await _authorizeNotificationSession(
+        storedUserId,
+        generation,
+        restoring: true,
+      );
 
       // Never restore a superseded session.
       if (_sessionGeneration != generation) return;
@@ -313,13 +414,26 @@ class AuthState extends ChangeNotifier {
     String? avatarUrl,
   }) {
     // Invalidate the previous session immediately.
+    final previousUserId = userId;
+    final previousAccessToken = this.accessToken;
+
     _invalidateSession();
 
     final generation = _sessionGeneration;
 
     return _serializeState(() async {
-      // Ignore superseded authentication operations.
+      final revoked = await _revokeNotificationSession();
+
+      // Always clean the captured previous session,
+      // even if this login operation was superseded.
+      if (previousUserId != null) {
+        await _clearNotificationSession(previousUserId, previousAccessToken);
+      }
+
       if (_sessionGeneration != generation) return;
+      if (!revoked) {
+        throw StateError('Notification session could not be revoked');
+      }
 
       await _clearFirebaseSession();
 
@@ -331,11 +445,12 @@ class AuthState extends ChangeNotifier {
 
       final normalizedAvatar = _normalizeAvatarUrl(avatarUrl);
 
-      await prefs.setString(_kUserId, id);
       await prefs.setString(_kEmail, email);
       await prefs.setString(_kName, name);
-      await prefs.setString(_kAccessToken, accessToken);
-      await prefs.setString(_kRefreshToken, refreshToken);
+      if (!await prefs.setString(_kAccessToken, accessToken) ||
+          !await prefs.setString(_kRefreshToken, refreshToken)) {
+        throw StateError('Authentication could not be saved');
+      }
 
       await prefs.setString(_kGroupsJson, _encodeGroups(groups));
 
@@ -348,6 +463,13 @@ class AuthState extends ChangeNotifier {
       }
 
       await _removeLegacyKeys(prefs);
+
+      if (_sessionGeneration != generation) return;
+      await _authorizeNotificationSession(id, generation, restoring: false);
+      if (_sessionGeneration != generation) return;
+      if (!await prefs.setString(_kUserId, id)) {
+        throw StateError('Authentication could not be published');
+      }
 
       // Do not activate an outdated session.
       if (_sessionGeneration != generation) return;
@@ -392,10 +514,15 @@ class AuthState extends ChangeNotifier {
   // ========= Access token =========
 
   Future<void> setAccessToken(String newAccessToken) {
+    final generation = _sessionGeneration;
     return _updateSession((prefs) async {
-      accessToken = newAccessToken;
+      if (!await prefs.setString(_kAccessToken, newAccessToken)) {
+        throw StateError('Access token could not be saved');
+      }
 
-      await prefs.setString(_kAccessToken, newAccessToken);
+      if (isCurrentSession(generation)) {
+        accessToken = newAccessToken;
+      }
     });
   }
 
@@ -433,10 +560,14 @@ class AuthState extends ChangeNotifier {
   // ========= Clear session =========
 
   Future<void> clear() {
+    final previousUserId = userId;
+    final previousAccessToken = accessToken;
+
     // Invalidate the current session immediately.
     _invalidateSession();
 
     return _serializeState(() async {
+      await _revokeNotificationSession();
       final prefs = await SharedPreferences.getInstance();
 
       await prefs.remove(_kAccessToken);
@@ -449,6 +580,8 @@ class AuthState extends ChangeNotifier {
       await prefs.remove(_kProfileImagePath);
 
       await _removeLegacyKeys(prefs);
+
+      await _clearNotificationSession(previousUserId, previousAccessToken);
 
       await _clearFirebaseSession();
 
