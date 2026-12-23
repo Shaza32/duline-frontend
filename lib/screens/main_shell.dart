@@ -12,11 +12,14 @@ import '../theme/app_gradients.dart';
 
 import '../widgets/duline_bottom_nav.dart';
 import '../widgets/gold_button.dart';
+import '../widgets/update_notice.dart';
 
 import 'home/home_screen.dart';
 import 'tasks/my_tasks_screen.dart';
 import 'groups/group_tasks_screen.dart';
 import 'profile_screen.dart';
+import 'duline_tour.dart';
+import 'first_video.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
@@ -36,6 +39,39 @@ class _MainShellState extends State<MainShell> {
     _auth = context.read<AuthState>();
     _generation = _auth.sessionGeneration;
     _auth.addListener(_onAuthChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final session = _generation;
+      await _offerTour();
+      if (mounted && _auth.isCurrentSession(session)) {
+        await checkDulineUpdate(context, () => mounted && _auth.isLoggedIn &&
+            _auth.isCurrentSession(session) && _index == 0 && _selectedGroupId == null);
+      }
+    });
+  }
+
+  Future<void> _offerTour() async {
+    if (!mounted || !_auth.isLoggedIn) return;
+    const disabled = bool.fromEnvironment('DULINE_DISABLE_TOUR');
+    final uid = _auth.userId;
+    final generation = _auth.sessionGeneration;
+    if (disabled || uid == null || uid.isEmpty) return;
+    bool current() => mounted && _auth.isCurrentSession(generation) &&
+        _auth.userId == uid && ModalRoute.of(context)?.isCurrent == true;
+    if (!current() || _index != 0 || _selectedGroupId != null) return;
+    if (!await claimIntro(current)) return;
+    if (!mounted || !current() || _index != 0 || _selectedGroupId != null) return;
+    final tour = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => const FirstVideo(), fullscreenDialog: true),
+    );
+    if (!mounted || !current()) return;
+    await DulineTour.remember(uid);
+    if (!mounted || !current() || tour != true) return;
+    final result = await DulineTour.open(context, offerGroup: _auth.groups.isEmpty);
+    if (!mounted || !_auth.isCurrentSession(generation)) return;
+    await DulineTour.remember(uid);
+    if (!mounted || !current() || result != TourExit.group ||
+        _index != 0 || _selectedGroupId != null) return;
+    await _openJoinCreateDialog(context);
   }
 
   void _onAuthChanged() {
