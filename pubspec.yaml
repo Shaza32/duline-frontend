@@ -1,15 +1,19 @@
 name: planning_app
 description: "A new Flutter project."
 publish_to: 'none'
-version: 1.1.0+19
+version: 1.1.1+20
 
 environment:
   sdk: ^3.10.1
 
 dependencies:
+  in_app_update: ^5.0.0
+  package_info_plus: ^8.3.1
+  video_player: ^2.10.0
   flutter:
     sdk: flutter
 
+  url_launcher: ^6.3.2
   provider: ^6.1.2
   http: ^1.2.2
   image_picker: ^1.1.2
@@ -47,5 +51,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/duline_intro.mp4
     - assets/duline_logo_new.png
     - assets/duline_background.png
