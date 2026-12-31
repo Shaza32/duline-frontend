@@ -9,6 +9,7 @@ import '../../theme/app_colors.dart';
 import '../../theme/app_gradients.dart';
 import '../../widgets/gold_button.dart';
 import '../../widgets/task_creation_dialog.dart';
+import '../shopping/shopping_list_screen.dart';
 
 class GroupTasksScreen extends StatefulWidget {
   final int groupId;
@@ -135,6 +136,40 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _createShoppingList(int groupId) async {
+    if (!_canAccess(groupId)) return;
+    final state = context.read<TaskState>();
+    if (state.loadingTasks) return;
+
+    final title = await showDialog<String>(
+      context: context,
+      builder: (_) => const NewShoppingListDialog(),
+    );
+
+    if (title == null || title.trim().isEmpty || !_canAccess(groupId)) return;
+
+    final created = await state.addShoppingList(groupId: groupId, title: title);
+    if (!_canAccess(groupId)) return;
+
+    final createdId = created == null ? null : int.tryParse(created.id);
+    if (createdId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _tr(
+              'Operation failed. Please refresh.',
+              'Vorgang fehlgeschlagen. Bitte aktualisieren.',
+              'تعذرت العملية. يرجى تحديث القائمة.',
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
+    await ShoppingListScreen.open(context, groupId, createdId);
   }
 
   Future<void> _confirmDelete(FamilyTask task, int groupId) async {
@@ -274,6 +309,27 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
                         TaskCreationDialog.show(context, groupId);
                       }
                     },
+            ),
+
+            const SizedBox(height: 10),
+
+            OutlinedButton.icon(
+              key: const Key('add-shopping-list'),
+              onPressed: state.loadingTasks
+                  ? null
+                  : () => _createShoppingList(groupId),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.gold,
+                minimumSize: const Size.fromHeight(48),
+                side: BorderSide(color: AppColors.gold.withValues(alpha: 0.6)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(28),
+                ),
+              ),
+              icon: const Icon(Icons.add_shopping_cart_outlined),
+              label: Text(
+                _tr('Shopping list', 'Einkaufsliste', 'لستة مشتريات'),
+              ),
             ),
 
             const SizedBox(height: 26),
@@ -503,6 +559,15 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (task.isShoppingList)
+                const Padding(
+                  padding: EdgeInsetsDirectional.only(end: 8),
+                  child: Icon(
+                    Icons.shopping_cart_outlined,
+                    color: AppColors.gold,
+                    size: 20,
+                  ),
+                ),
               Expanded(
                 child: Text(
                   task.title,
@@ -523,6 +588,11 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
                 const Icon(Icons.check_circle, color: AppColors.success),
             ],
           ),
+
+          if (task.isShoppingList) ...[
+            const SizedBox(height: 12),
+            _shoppingSummary(task, groupId),
+          ],
 
           if (isOverdue || isSoon) ...[
             const SizedBox(height: 8),
@@ -640,6 +710,50 @@ class _GroupTasksScreenState extends State<GroupTasksScreen> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _shoppingSummary(FamilyTask task, int groupId) {
+    final total = task.itemCount;
+    final checked = task.checkedCount;
+    final taskId = int.tryParse(task.id);
+
+    return InkWell(
+      key: Key('open-shopping-list-${task.id}'),
+      borderRadius: BorderRadius.circular(12),
+      onTap: taskId == null || !_canAccess(groupId)
+          ? null
+          : () => ShoppingListScreen.open(context, groupId, taskId),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(
+                  value: total == 0 ? 0 : checked / total,
+                  minHeight: 6,
+                  color: total > 0 && checked == total
+                      ? AppColors.success
+                      : AppColors.gold,
+                  backgroundColor: AppColors.border,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              shoppingProgressLabel(context, checked, total),
+              style: const TextStyle(
+                color: AppColors.lightGold,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: AppColors.gold),
+          ],
+        ),
       ),
     );
   }

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../localization/app_strings.dart';
+import '../models/checklist_item.dart';
 import '../models/family_task.dart';
 import '../services/api_client.dart';
 import '../services/task_api.dart';
@@ -51,6 +52,7 @@ class TaskState extends ChangeNotifier {
 
     _sessionGeneration = _auth.sessionGeneration;
     _operationId++;
+    _itemBusyTasks.clear();
     if (sessionChanged) {
       _tasksByGroup.clear();
     } else {
@@ -82,6 +84,7 @@ class TaskState extends ChangeNotifier {
 
     _auth.removeListener(_onAuthChanged);
     _tasksByGroup.clear();
+    _itemBusyTasks.clear();
 
     super.dispose();
   }
@@ -446,5 +449,163 @@ class TaskState extends ChangeNotifier {
     _error = 'Group not found for task $taskId';
 
     notifyListeners();
+  }
+
+  // ========= Shopping lists =========
+
+  /// Finds a cached task, or null when it is gone or the group is not visible.
+  FamilyTask? findTask(int groupId, int taskId) {
+    final list = tasksByGroup[groupId];
+    if (list == null) return null;
+    for (final task in list) {
+      if (int.tryParse(task.id) == taskId) return task;
+    }
+    return null;
+  }
+
+  /// Creates a shopping list and returns it, or null when it failed.
+  Future<FamilyTask?> addShoppingList({
+    required int groupId,
+    required String title,
+    List<ChecklistItemDraft> items = const [],
+    DateTime? dueDate,
+  }) async {
+    final trimmedTitle = title.trim();
+    if (trimmedTitle.isEmpty) return null;
+
+    FamilyTask? created;
+    final result = await _runOperationWithResult((generation, operation) async {
+      created = await _taskApi.createShoppingList(
+        groupId: groupId,
+        title: trimmedTitle,
+        items: items.where((item) => item.name.trim().isNotEmpty).toList(),
+        dueDate: dueDate,
+      );
+
+      if (!_isCurrentOperation(generation, operation)) {
+        return;
+      }
+
+      await _reloadGroup(groupId, generation, operation);
+    }, groups: {groupId});
+
+    return result == TaskOperationResult.success ? created : null;
+  }
+
+  // Item changes run per list, so ticking items does not block the screen.
+  final Set<int> _itemBusyTasks = {};
+
+  bool isItemBusy(int taskId) => _itemBusyTasks.contains(taskId);
+
+  Future<TaskOperationResult> addItem({
+    required int groupId,
+    required int taskId,
+    required String name,
+    String? quantity,
+  }) {
+    if (name.trim().isEmpty) return Future.value(TaskOperationResult.failed);
+    return _runItemOperation(
+      groupId,
+      taskId,
+      () => _taskApi.addItem(
+        groupId: groupId,
+        taskId: taskId,
+        item: ChecklistItemDraft(name, quantity),
+      ),
+    );
+  }
+
+  Future<TaskOperationResult> updateItem({
+    required int groupId,
+    required int taskId,
+    required int itemId,
+    required String name,
+    String? quantity,
+  }) {
+    if (name.trim().isEmpty) return Future.value(TaskOperationResult.failed);
+    return _runItemOperation(
+      groupId,
+      taskId,
+      () => _taskApi.updateItem(
+        groupId: groupId,
+        taskId: taskId,
+        itemId: itemId,
+        item: ChecklistItemDraft(name, quantity),
+      ),
+    );
+  }
+
+  Future<TaskOperationResult> setItemChecked({
+    required int groupId,
+    required int taskId,
+    required int itemId,
+    required bool checked,
+  }) {
+    return _runItemOperation(
+      groupId,
+      taskId,
+      () => _taskApi.setItemChecked(
+        groupId: groupId,
+        taskId: taskId,
+        itemId: itemId,
+        checked: checked,
+      ),
+    );
+  }
+
+  Future<TaskOperationResult> deleteItem({
+    required int groupId,
+    required int taskId,
+    required int itemId,
+  }) {
+    return _runItemOperation(
+      groupId,
+      taskId,
+      () =>
+          _taskApi.deleteItem(groupId: groupId, taskId: taskId, itemId: itemId),
+    );
+  }
+
+  Future<TaskOperationResult> _runItemOperation(
+    int groupId,
+    int taskId,
+    Future<FamilyTask> Function() request,
+  ) async {
+    final generation = _auth.sessionGeneration;
+
+    if (!_isCurrentSession(generation) || !_hasGroupAccess(groupId)) {
+      return TaskOperationResult.cancelled;
+    }
+    if (_itemBusyTasks.contains(taskId)) {
+      return TaskOperationResult.busy;
+    }
+
+    _itemBusyTasks.add(taskId);
+    notifyListeners();
+
+    try {
+      final updated = await request();
+
+      if (!_isCurrentSession(generation) || !_hasGroupAccess(groupId)) {
+        return TaskOperationResult.cancelled;
+      }
+
+      final list = _tasksByGroup[groupId];
+      if (list != null) {
+        _tasksByGroup[groupId] = List<FamilyTask>.unmodifiable(
+          list.map((task) => task.id == updated.id ? updated : task),
+        );
+      }
+      return TaskOperationResult.success;
+    } catch (_) {
+      if (!_isCurrentSession(generation) || !_hasGroupAccess(groupId)) {
+        return TaskOperationResult.cancelled;
+      }
+      return TaskOperationResult.failed;
+    } finally {
+      if (!_disposed && _itemBusyTasks.remove(taskId)) {
+        notifyListeners();
+      }
+    }
   }
 }

@@ -1,5 +1,9 @@
 // lib/models/family_task.dart
+import 'checklist_item.dart';
 import 'task_deadline.dart';
+
+const String kTaskKindTask = 'TASK';
+const String kTaskKindShoppingList = 'SHOPPING_LIST';
 
 class FamilyTask {
   String id;
@@ -19,6 +23,16 @@ class FamilyTask {
 
   bool completed;
 
+  /// TASK or SHOPPING_LIST. Older servers send nothing, which means TASK.
+  final String kind;
+
+  /// Items of a shopping list, in display order. Empty for ordinary tasks.
+  final List<ChecklistItem> items;
+
+  bool get isShoppingList => kind == kTaskKindShoppingList;
+  int get itemCount => items.length;
+  int get checkedCount => items.where((item) => item.checked).length;
+
   // Project the authoritative instant when read, not only when decoded.
   DateTime? get dueDate => dueDateUtc?.toLocal() ?? _legacyDueDate;
 
@@ -33,6 +47,8 @@ class FamilyTask {
     this.createdByName,
     this.takenByName,
     this.completed = false,
+    this.kind = kTaskKindTask,
+    this.items = const [],
   }) : _legacyDueDate = dueDate;
 
   factory FamilyTask.fromJson(Map<String, dynamic> json) {
@@ -54,6 +70,10 @@ class FamilyTask {
           ? DateTime.parse(json['dueDate'] as String)
           : null,
       completed: (json['completed'] ?? false) as bool,
+      kind: (json['kind'] as String?) ?? kTaskKindTask,
+      items: ((json['items'] as List<dynamic>?) ?? const [])
+          .map((e) => ChecklistItem.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
     );
   }
 
@@ -74,6 +94,8 @@ class FamilyTask {
       'takenByName': takenByName, // ✅ optional
 
       'completed': completed,
+      'kind': kind,
+      if (items.isNotEmpty) 'items': items.map((e) => e.toJson()).toList(),
     };
   }
 }
