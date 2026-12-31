@@ -1,3 +1,6 @@
+import '../localization/password_strings.dart';
+import '../services/password_rules.dart';
+import '../widgets/password_strength_meter.dart';
 import 'dart:io';
 
 import 'package:firebase_storage/firebase_storage.dart';
@@ -174,6 +177,12 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
         ),
         isError: true,
       );
+      return;
+    }
+
+    final issue = checkPassword(newPassword, email: auth.email);
+    if (issue != null) {
+      _toast(PasswordStrings.of(context).issue(issue), isError: true);
       return;
     }
 
@@ -977,6 +986,11 @@ class _PersonalInfoScreenState extends State<PersonalInfoScreen> {
                   toggle: () {
                     setState(() => _hideNew = !_hideNew);
                   },
+                ),
+
+                PasswordStrengthMeter(
+                  controller: _newPassCtrl,
+                  email: context.read<AuthState>().email,
                 ),
 
                 const SizedBox(height: 14),

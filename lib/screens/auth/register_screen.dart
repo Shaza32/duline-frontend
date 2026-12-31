@@ -1,3 +1,6 @@
+import '../../localization/password_strings.dart';
+import '../../services/password_rules.dart';
+import '../../widgets/password_strength_meter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -63,7 +66,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
       final result = await AuthApi.register(
         email: _emailCtrl.text.trim(),
-        password: _passwordCtrl.text.trim(),
+        // Sent as typed: login compares the exact text too.
+        password: _passwordCtrl.text,
         name: _nameCtrl.text.trim(),
         inviteCode: code.isEmpty ? null : code,
         familyName: familyName.isEmpty ? null : familyName,
@@ -257,9 +261,20 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               _showPassword = !_showPassword;
                             });
                           },
-                          validator: (v) => (v != null && v.length >= 6)
-                              ? null
-                              : s.passwordMinChars,
+                          validator: (v) {
+                            final issue = checkPassword(
+                              v ?? '',
+                              email: _emailCtrl.text.trim(),
+                            );
+                            return issue == null
+                                ? null
+                                : PasswordStrings.of(context).issue(issue);
+                          },
+                        ),
+
+                        PasswordStrengthMeter(
+                          controller: _passwordCtrl,
+                          email: _emailCtrl.text.trim(),
                         ),
 
                         const SizedBox(height: 24),
