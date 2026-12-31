@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:planning_app/localization/password_strings.dart';
 import 'package:planning_app/main.dart';
 import 'package:planning_app/screens/auth/login_screen.dart';
 import 'package:planning_app/screens/main_shell.dart';
@@ -172,6 +173,14 @@ void main() {
     expect(requests, 1);
     expect(find.text(invalid), findsOneWidget);
     expect(find.text('private response body'), findsNothing);
+  });
+
+  testWidgets('429 tells the user to wait after too many attempts', (
+    tester,
+  ) async {
+    await submit(tester, (_) async => http.Response('', 429));
+    expect(find.text(PasswordStrings.en.tooManyAttempts), findsOneWidget);
+    expect(find.text(invalid), findsNothing);
   });
 
   testWidgets('HTTP failure displays a generic sign-in error', (tester) async {

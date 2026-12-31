@@ -1,3 +1,4 @@
+import '../../localization/password_strings.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -83,7 +84,9 @@ class _LoginScreenState extends State<LoginScreen> {
 
       setState(() {
         final strings = context.stringsRead;
-        _error = error is AuthLoginException && error.isInvalidCredentials
+        _error = error is AuthLoginException && error.statusCode == 429
+            ? PasswordStrings.of(context).tooManyAttempts
+            : error is AuthLoginException && error.isInvalidCredentials
             ? strings.loginInvalidCredentials
             : strings.loginFailed;
       });

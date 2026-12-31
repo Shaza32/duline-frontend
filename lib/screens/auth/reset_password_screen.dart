@@ -1,3 +1,6 @@
+import '../../localization/password_strings.dart';
+import '../../services/password_rules.dart';
+import '../../widgets/password_strength_meter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -61,7 +64,7 @@ class _ResetPasswordScreenState
     try {
       await AuthApi.resetPassword(
         widget.resetSessionToken,
-        _passCtrl.text.trim(),
+        _passCtrl.text,
       );
 
       if (!mounted) return;
@@ -292,19 +295,14 @@ class _ResetPasswordScreenState
                           },
 
                           validator: (v) {
-                            final value = (v ?? '').trim();
-
-                            if (value.isEmpty) {
-                              return s.passwordRequired;
-                            }
-
-                            if (value.length < 6) {
-                              return s.passwordMin6;
-                            }
-
-                            return null;
+                            final issue = checkPassword(v ?? '');
+                            return issue == null
+                                ? null
+                                : PasswordStrings.of(context).issue(issue);
                           },
                         ),
+
+                        PasswordStrengthMeter(controller: _passCtrl),
 
                         const SizedBox(height: 22),
 
