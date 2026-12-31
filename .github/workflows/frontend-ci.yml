@@ -6,6 +6,7 @@ on:
     branches:
       - feature/push-notifications
       - feature/flutter-release-candidate
+      - feature/onboarding
 
 permissions:
   contents: read

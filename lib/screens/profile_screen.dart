@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../state/global_state.dart';
 import '../state/auth_state.dart';
@@ -12,6 +13,7 @@ import '../theme/app_gradients.dart';
 import '../services/notifications/notification_lifecycle_service.dart';
 import 'notification_settings_screen.dart';
 import 'personal_info_screen.dart';
+import 'duline_tour.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key});
@@ -46,6 +48,21 @@ class ProfileScreen extends StatelessWidget {
     Navigator.of(
       context,
     ).push(MaterialPageRoute(builder: (_) => const PersonalInfoScreen()));
+  }
+
+  Future<void> _openGuide(BuildContext context) async {
+    final url = Uri.parse('https://youtube.com/shorts/PgG2iZaUJYs');
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // The device may have no browser available.
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(_tr(context, 'Could not open the video. Try the welcome tour.',
+          'Video nicht verfügbar. Starte die Tour.',
+          'تعذّر فتح الفيديو. جرّب الجولة التعريفية.')),
+    ));
   }
 
   void _openNotificationSettings(BuildContext context) {
@@ -243,6 +260,26 @@ class ProfileScreen extends StatelessWidget {
                 title: s.notificationSettings.title,
                 subtitle: s.notificationSettings.summary,
                 onTap: () => _openNotificationSettings(context),
+              ),
+            ]),
+            const SizedBox(height: 28),
+            _sectionTitle(_tr(context, 'HELP & SUPPORT', 'HILFE & SUPPORT', 'المساعدة والدعم')),
+            const SizedBox(height: 10),
+            _settingsCard([
+              _settingsTile(
+                icon: Icons.play_circle_outline,
+                title: _tr(context, 'How to use Duline', 'So funktioniert Duline', 'كيفية استخدام Duline'),
+                subtitle: _tr(context, '25 sec · English · YouTube',
+                    '25 Sek. · Englisch · YouTube', '٢٥ ثانية · بالإنكليزية · YouTube'),
+                onTap: () => _openGuide(context),
+              ),
+              const Divider(height: 1, indent: 16, endIndent: 16, color: AppColors.border),
+              _settingsTile(
+                icon: Icons.explore_outlined,
+                title: _tr(context, 'Replay welcome tour', 'Tour wiederholen', 'إعادة الجولة التعريفية'),
+                subtitle: _tr(context, 'Practice with a sample task',
+                    'Mit einer Beispielaufgabe üben', 'تدرّب على مهمة تجريبية'),
+                onTap: () => DulineTour.open(context),
               ),
             ]),
 
